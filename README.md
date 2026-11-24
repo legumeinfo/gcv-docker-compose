@@ -151,9 +151,12 @@ export DOCKER_SOCKET=/var/run/docker.sock
 ```
 Rootless Docker binds the shared proxy's default port, 80, only if unprivileged ports start at 80 or below (`sysctl net.ipv4.ip_unprivileged_port_start`); otherwise set `PROXY_PORT` to a higher one.
 
-An instance gets its database in one of two ways:
+An instance gets its database in one of three ways:
 - **Prebuilt:** set `RDB_URL` (and preferably `RDB_SHA256`) and the database is downloaded before Redis starts. Change `RDB_URL` and run `./gcvctl up <name>` again to replace it; Redis restarts to read it.
 - **Loaded:** put load scripts in `data/<name>/docker-entrypoint-initdb.d/` and run `./gcvctl load <name>`, as described in [Loading Data](#loading-data).
+- **Local:** leave `RDB_URL` unset and put a database at `data/<name>/redis/dump.rdb`, or set `REDIS_DATA_DIR` to the directory holding one, such as an older deployment's `data/redis`. Redis only reads it, since it never saves.
+
+A database that wasn't fetched from `RDB_URL` is never replaced by one that is: with `RDB_URL` set, `./gcvctl up` refuses until the database is moved away.
 
 
 ## Environment Variables
