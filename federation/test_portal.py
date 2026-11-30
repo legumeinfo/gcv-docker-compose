@@ -46,10 +46,12 @@ class PortalConfigTest(unittest.TestCase):
             run("./gcvctl", "portal", "config")
             generated = root / "federation/generated/config.json"
             original = generated.read_bytes()
-            servers = json.loads(original)["servers"]
+            config = json.loads(original)
+            self.assertNotIn("searchHelpText", config.get("miscellaneous", {}))
+            servers = config["servers"]
             self.assertEqual(
-                [s["id"] for s in servers if "soybean" in s["organisms"]],
-                ["glycine", "lis"],
+                [s["id"] for s in servers],
+                ["arachis", "glycine", "lis"],
             )
             for server in servers:
                 name = server["id"]

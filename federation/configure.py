@@ -61,9 +61,6 @@ def source_config(source_id, env, portal_domain, template):
     server = {
         "id": source_id,
         "name": env.get("GCV_SOURCE_NAME") or source_id,
-        "organisms": [
-            s.strip() for s in env.get("GCV_ORGANISMS", "").split(",") if s.strip()
-        ],
     }
     for key in ("geneLinks", "regionLinks", "familyTreeLink"):
         if key in template:
@@ -93,10 +90,7 @@ def configure(base, sources, portal_domain):
         )
     config["servers"] = servers
     config["dashboard"]["examples"] = []
-    config["miscellaneous"]["searchHelpText"] = (
-        "Search all datasets by gene or genomic region. "
-        "Enter a configured organism name to select the datasets that cover it."
-    )
+    config.get("miscellaneous", {}).pop("searchHelpText", None)
     return config
 
 
