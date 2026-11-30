@@ -90,7 +90,6 @@ def configure(base, sources, portal_domain):
         )
     config["servers"] = servers
     config["dashboard"]["examples"] = []
-    config.get("miscellaneous", {}).pop("searchHelpText", None)
     return config
 
 

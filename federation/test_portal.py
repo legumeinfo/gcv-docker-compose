@@ -47,7 +47,11 @@ class PortalConfigTest(unittest.TestCase):
             generated = root / "federation/generated/config.json"
             original = generated.read_bytes()
             config = json.loads(original)
-            self.assertNotIn("searchHelpText", config.get("miscellaneous", {}))
+            base = json.loads((root / "config/config.json").read_text())
+            self.assertEqual(
+                config["miscellaneous"]["searchHelpText"],
+                base["miscellaneous"]["searchHelpText"],
+            )
             servers = config["servers"]
             self.assertEqual(
                 [s["id"] for s in servers],
