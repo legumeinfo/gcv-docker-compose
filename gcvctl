@@ -2,6 +2,8 @@
 # Runs several GCV instances from this one checkout. Each instance is a Compose project
 # named for, and configured by, instances/<name>.env, behind the shared proxy in proxy/.
 #
+#   ./gcvctl up                      start the shared proxy, configured instances and portal
+#   ./gcvctl portal [config|down]    start/refresh, render config only, or stop the portal
 #   ./gcvctl proxy                   start the shared proxy
 #   ./gcvctl up <name>... | all      start instances, fetching each one's RDB_URL if set
 #   ./gcvctl down <name>... | all    stop instances
@@ -16,7 +18,7 @@ set -eu
 cd "$(dirname "$0")"
 
 usage() {
-  sed -n '2,13s/^# \{0,1\}//p' "$0" >&2
+  sed -n '2,15s/^# \{0,1\}//p' "$0" >&2
   exit 2
 }
 
@@ -67,12 +69,38 @@ each() {
   done
 }
 
+portal_compose() {
+  docker compose -p gcv-federation --env-file .env -f federation/compose.yml "$@"
+}
+
+start_proxy() {
+  docker compose -p gcv-proxy --env-file .env -f proxy/compose.yml up -d
+}
+
 [ $# -gt 0 ] || usage
 command=$1
 shift
 case $command in
-  proxy) docker compose -f proxy/compose.yml up -d ;;
-  up | down | load) each "$command" "$@" ;;
+  proxy) start_proxy ;;
+  portal)
+    case ${1:-up} in
+      config) python3 federation/configure.py ;;
+      down) portal_compose down ;;
+      up) python3 federation/configure.py && start_proxy && portal_compose up --build -d ;;
+      *) usage ;;
+    esac
+    ;;
+  up)
+    if [ "$#" -eq 0 ]; then
+      python3 federation/configure.py
+      start_proxy
+      each up all
+      portal_compose up --build -d
+    else
+      each up "$@"
+    fi
+    ;;
+  down | load) each "$command" "$@" ;;
   ls) names ;;
   compose)
     [ $# -gt 1 ] || usage

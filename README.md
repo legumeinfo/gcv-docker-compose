@@ -1,16 +1,43 @@
 # GCV Docker Compose
 This repository contains files for running the [Genome Context Viewer (GCV)](https://github.com/legumeinfo/gcv) and the [microservices it depends on](https://github.com/legumeinfo/microservices) with Docker Compose.
 
-**If you are deploying an instance of GCV, download a zipped copy of this repository from the [Releases page](https://github.com/legumeinfo/gcv-docker-compose/releases).
-This will ensure you are deploying a stable release.**
+For the federated portal, clone this repository with its GCV submodule. For a single-instance deployment using prebuilt images, use an archive from the [Releases page](https://github.com/legumeinfo/gcv-docker-compose/releases).
 
-If you are a developer, then clone the respoitory and include submodules in your clone:
+To clone with submodules:
 ```console
 git clone --recurse-submodules https://github.com/legumeinfo/gcv-docker-compose.git
 ```
 
 
-## Quick Start
+## Quick start with one federated GCV
+
+One portal at `/` searches the configured datasets. Each backend is a separate Compose project with its own Redis data directory and API prefix. The dataset ID comes from the instance filename and is part of shareable gene URLs. Keep it stable when changing a display name or API address.
+
+From a checkout with the frontend submodule initialized, create an env file for each dataset you actually serve. For example:
+
+```sh
+git submodule update --init gcv
+cp instances/lis.env.sample instances/lis.env
+cp instances/glycine.env.sample instances/glycine.env
+cp instances/arachis.env.sample instances/arachis.env
+```
+
+Set `DOMAIN` in the top-level `.env` and the instance files to the public hostname (default `localhost`). Set each instance's unique `MICROSERVICES_PATH` and point `REDIS_DATA_DIR` at its existing database directory, supply an `RDB_URL`, or load it as described below. For production, terminate HTTPS at your edge and forward the public Host and paths to the shared proxy.
+
+```sh
+./gcvctl portal config   # validate the registry and generate the frontend config
+./gcvctl up              # shared proxy, configured instances and root frontend
+```
+
+Open the root of the public hostname (locally, `http://localhost/`). This workflow uses Python 3 and Docker Compose and builds the portal from the pinned GCV submodule. Set `GCV_FRONTEND_DIR` to an absolute path to build a different checkout. Source configuration is generated in `federation/generated/config.json`; nginx reads updates on the next browser reload. Run `./gcvctl portal config` after adding, removing or renaming a dataset. Use `./gcvctl portal down` to stop only the frontend.
+
+**Existing hosted backends.** To pilot against running stacks, set `GCV_PUBLIC_API` in each instance env to the browser-visible API prefix. Use the prefix from its deployed configuration, which can differ from its GCV page path. Use same-origin paths routed by your edge or absolute HTTPS URLs with CORS support for both HTTP and gRPC-Web. Run `./gcvctl portal` to start just the proxy and frontend. The old genus pages can stay live alongside the portal. Before redirecting old URLs, map their source IDs using the original subpath and preserve their query and matrix parameters.
+
+**Overlapping coverage.** `GCV_ORGANISMS` lists comma-separated scientific names or aliases for the dataset. Typing an exact alias such as “soybean” selects **every** dataset declaring it, then prompts for a gene or genomic region. This scopes a search to whole datasets. The sample LIS and Glycine registries both declare soybean. Searching a gene directly queries all selected sources. An exact identifier found in both appears once with separately selectable dataset records. Select a dataset link to open that copy or select both records to compare them. Regions retain their own source and neighborhood size. Cross-dataset synteny comparisons require compatible family identifiers.
+
+**Staging check.** Use a gene known to exist in both databases. Confirm both source links appear under its name, narrow the dataset list, restore it, and open both records in a single view. Refresh the shared URL and compare gene coordinates against the original source pages. With one API unavailable, verify the other source’s results remain accessible and the failed source offers a retry. The portal can report a failed or timed-out API request. The current search microservice can also return an empty reply on an internal RPC failure, so check its logs when validating unexpected zero-hit results. Switch the public hostname after validating a sample of existing bookmarks.
+
+## Single-instance quick start
 Start by loading some data:
 ```console
 docker-compose -f compose.yml -f compose.prod.yml run redis_loader

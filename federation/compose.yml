@@ -1,0 +1,27 @@
+# Shares the network created by ./gcvctl proxy. API routes have higher priority.
+name: gcv-federation
+services:
+  portal:
+    build:
+      context: ${GCV_FRONTEND_DIR:-../gcv}
+      target: prod
+    environment:
+      GCV_PATH: /
+    volumes:
+      - ./root.conf:/etc/nginx/templates/default.conf.template:ro
+      - ./generated:/etc/gcv-federation:ro
+    labels:
+      - traefik.enable=true
+      - gcv.proxy=shared
+      - traefik.docker.network=${GCV_NETWORK:-gcv}
+      - traefik.http.routers.gcv-federation-portal.rule=Host(`${DOMAIN:-localhost}`)
+      - traefik.http.routers.gcv-federation-portal.priority=1
+      - traefik.http.routers.gcv-federation-portal.entrypoints=web
+      - traefik.http.services.gcv-federation-portal.loadbalancer.server.port=80
+    restart: always
+    networks: [gcv]
+
+networks:
+  gcv:
+    name: ${GCV_NETWORK:-gcv}
+    external: true

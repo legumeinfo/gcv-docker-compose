@@ -3,3 +3,6 @@
 
 # instance configuration, written per deployment
 instances/*.env
+
+federation/generated/
+__pycache__/
