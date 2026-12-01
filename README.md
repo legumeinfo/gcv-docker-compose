@@ -1,7 +1,7 @@
 # GCV Docker Compose
 This repository contains files for running the [Genome Context Viewer (GCV)](https://github.com/legumeinfo/gcv) and the [microservices it depends on](https://github.com/legumeinfo/microservices) with Docker Compose.
 
-For the federated portal, clone this repository with its GCV submodule. For a single-instance deployment using prebuilt images, use an archive from the [Releases page](https://github.com/legumeinfo/gcv-docker-compose/releases).
+For the federated portal, clone this repository with its GCV and microservices submodules. For a single-instance deployment using prebuilt images, use an archive from the [Releases page](https://github.com/legumeinfo/gcv-docker-compose/releases).
 
 To clone with submodules:
 ```console
@@ -13,10 +13,10 @@ git clone --recurse-submodules https://github.com/legumeinfo/gcv-docker-compose.
 
 One portal at `/` searches the configured datasets. Each backend is a separate Compose project with its own Redis data directory and API prefix. The dataset ID comes from the instance filename and is part of shareable gene URLs. Keep it stable when changing a display name or API address.
 
-From a checkout with the frontend submodule initialized, create an env file for each dataset you actually serve. For example:
+From a checkout with the submodules initialized, create an env file for each dataset you actually serve. For example:
 
 ```sh
-git submodule update --init gcv
+git submodule update --init gcv microservices
 cp instances/lis.env.sample instances/lis.env
 cp instances/glycine.env.sample instances/glycine.env
 cp instances/arachis.env.sample instances/arachis.env
@@ -31,9 +31,15 @@ Set `DOMAIN` in the top-level `.env` and the instance files to the public hostna
 
 Open the root of the public hostname (locally, `http://localhost/`). This workflow uses Python 3 and Docker Compose and builds the portal from the pinned GCV submodule. Set `GCV_FRONTEND_DIR` to an absolute path to build a different checkout. Source configuration is generated in `federation/generated/config.json`; nginx reads updates on the next browser reload. Run `./gcvctl portal config` after adding, removing or renaming a dataset. Use `./gcvctl portal down` to stop only the frontend.
 
-**Existing hosted backends.** To pilot against running stacks, set `GCV_PUBLIC_API` in each instance env to the browser-visible API prefix. Use the prefix from its deployed configuration, which can differ from its GCV page path. Use same-origin paths routed by your edge or absolute HTTPS URLs with CORS support for both HTTP and gRPC-Web. Run `./gcvctl portal` to start just the proxy and frontend. The old genus pages can stay live alongside the portal. Before redirecting old URLs, map their source IDs using the original subpath and preserve their query and matrix parameters.
+**Existing hosted backends.** To pilot against running stacks, set `GCV_PUBLIC_API` in each instance env to the browser-visible API prefix. Use the prefix from its deployed configuration, which can differ from its GCV page path. Use same-origin paths routed by your edge or absolute HTTPS URLs with CORS support for both HTTP and gRPC-Web. Run `./gcvctl portal` to start just the proxy and frontend.
 
 **Overlapping coverage.** GCV searches gene identifiers and genomic regions across the selected sources. If a gene matches in two databases, the results table displays one row per source. Use the Source column to choose the intended record. Each gene link includes its source ID.
+
+The [dataset registry](federation/datasets.json) maps the 17 production datasets to their gene family bases. Create `instances/<dataset>.env` with `COMPOSE_PROFILES=services`, `DOMAIN`, and a unique `MICROSERVICES_PATH` for each database you serve. When an instance uses a different name, such as `local-lis`, set `GCV_DATASET=lis`. The filename remains its public source ID. An unregistered instance compares only within itself by default. Set `GCV_FAMILY_BASE` to declare its family namespace. Each source can also override the template's gene, region, and family tree links with `GCV_GENE_LINKS`, `GCV_REGION_LINKS`, and `GCV_FAMILY_TREE_LINK`. An empty override disables that link.
+
+Search covers every enabled dataset by default. Opening a result compares it with sources that share its family base. Selecting references from several bases produces separate groups in the viewer. Family names and gene names can repeat across databases. Source IDs in a gene URL preserve which records were selected. The viewer URL only needs analysis settings that differ from its defaults, or explicit source restrictions.
+
+After starting the services, run `./gcvctl portal verify http://localhost:18080` (replace the origin for your deployment). This looks up each registered dataset's reference gene through its configured API and checks its exact family assignment. It reports endpoints that fail or return an unexpected family. This is a smoke test for routing and family assignments, and closely related databases can share the same probe.
 
 **Staging check.** Search for a gene present in two sources, open each result, and verify its source and coordinates against the original instance. Refresh each gene URL to check the same record opens again.
 

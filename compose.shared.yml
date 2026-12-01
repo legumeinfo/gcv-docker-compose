@@ -5,6 +5,11 @@
 # compose.prod.yml; ./gcvctl does.
 
 services:
+  search:
+    build: ./microservices/search
+    image: gcv-federation-search:local
+    pull_policy: build
+
   reverse-proxy:
     ports: !reset []
     networks:

@@ -1,5 +1,7 @@
 """Exercise the operator entry point with real Compose interpolation, without containers."""
 
+from unittest.mock import patch
+from io import BytesIO
 import json
 import os
 from pathlib import Path
@@ -8,10 +10,97 @@ import subprocess
 import tempfile
 import unittest
 
+if __package__:
+    from . import configure as portal
+else:
+    import configure as portal
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
 class PortalConfigTest(unittest.TestCase):
+    def test_production_groups_and_local_aliases(self):
+        ids = set("""arachis cicer glycine glycine_fam3 lis lis_fam3 medicago
+                     arachis_pan3 cicer_pan3 glycine_pan5 legsffam3 medicago_pan3
+                     phaseolus phaseolus_pan3 phaseolus_ucd vigna vigna_pan4""".split())
+        self.assertEqual(ids, set(portal.DATASETS))
+        base = json.loads((ROOT / "config/config.json").read_text())
+
+        def instance(name, dataset=None):
+            env = dict(
+                COMPOSE_PROFILES="services",
+                DOMAIN="localhost",
+                MICROSERVICES_PATH=f"/api/{name}",
+            )
+            if dataset:
+                env["GCV_DATASET"] = dataset
+            return name, env
+
+        config = portal.configure(
+            base, [instance(id) for id in sorted(ids)], "localhost"
+        )
+        for server in config["servers"]:
+            self.assertEqual(server["genes"]["url"], f"/api/{server['id']}/genes")
+        groups = {s["id"]: s["familyBase"] for s in config["servers"]}
+        self.assertEqual(len(set(groups.values())), 9)
+        self.assertEqual(
+            {id for id, group in groups.items() if group == groups["lis"]},
+            {
+                "lis",
+                "arachis",
+                "cicer",
+                "glycine",
+                "medicago",
+                "phaseolus",
+                "phaseolus_ucd",
+                "vigna",
+            },
+        )
+        self.assertEqual(
+            {id for id, group in groups.items() if group == groups["lis_fam3"]},
+            {"lis_fam3", "glycine_fam3"},
+        )
+        custom = instance("custom")
+        custom[1]["GCV_FAMILY_TREE_LINK"] = ""
+        aliased = portal.configure(
+            base, [instance("local-lis", "lis"), custom], "localhost"
+        )
+        self.assertEqual(
+            [s["familyBase"] for s in aliased["servers"]],
+            [groups["lis"], "source:custom"],
+        )
+        self.assertNotIn("familyTreeLink", aliased["servers"][1])
+        for example in aliased["dashboard"]["examples"]:
+            self.assertIn("gene;local-lis=", example)
+            self.assertIn("sources=local-lis", example)
+        self.assertEqual(
+            portal.configure(base, [custom], "localhost")["dashboard"]["examples"], []
+        )
+        with self.assertRaisesRegex(ValueError, "unknown GCV_DATASET"):
+            portal.configure(base, [instance("local-lis", "typo")], "localhost")
+
+    def test_probe_checks_the_requested_gene_and_family(self):
+        source = {"id": "local-lis", "genes": {"url": "/api/local-lis/genes"}}
+        reference = portal.DATASETS["lis"]
+
+        def response(family):
+            return BytesIO(
+                json.dumps(
+                    {"genes": [{"name": reference["gene"], "family": family}]}
+                ).encode()
+            )
+
+        with patch.object(
+            portal, "urlopen", return_value=response(reference["family"])
+        ) as fetch:
+            portal.verify_source("https://portal.example", source, reference)
+        request = fetch.call_args.args[0]
+        self.assertEqual(request.full_url, "https://portal.example/api/local-lis/genes")
+        self.assertEqual(json.loads(request.data), {"genes": [reference["gene"]]})
+        with patch.object(portal, "urlopen", return_value=response("other")):
+            with self.assertRaisesRegex(ValueError, "expected"):
+                portal.verify_source("https://portal.example", source, reference)
+
     def test_overlapping_instances_and_failed_refresh(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

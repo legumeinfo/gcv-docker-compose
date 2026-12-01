@@ -8,9 +8,12 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
+from urllib.request import Request, urlopen
+from urllib.error import URLError
 
 ROOT = Path(__file__).resolve().parents[1]
+DATASETS = json.loads((ROOT / "federation/datasets.json").read_text())
 ENDPOINTS = {
     "genes": ("POST", "/genes"),
     "chromosome": ("GRPC", "/chromosome/grpc-web"),
@@ -62,8 +65,22 @@ def source_config(source_id, env, portal_domain, template):
         "id": source_id,
         "name": env.get("GCV_SOURCE_NAME") or source_id,
     }
-    for key in ("geneLinks", "regionLinks", "familyTreeLink"):
-        if key in template:
+    dataset = env.get("GCV_DATASET") or source_id
+    entry = DATASETS.get(dataset, {})
+    if env.get("GCV_DATASET") and not entry:
+        raise ValueError(f"{source_id}: unknown GCV_DATASET {dataset!r}")
+    server["familyBase"] = (
+        env.get("GCV_FAMILY_BASE") or entry.get("familyBase") or f"source:{source_id}"
+    )
+    for key, variable in {
+        "geneLinks": "GCV_GENE_LINKS",
+        "regionLinks": "GCV_REGION_LINKS",
+        "familyTreeLink": "GCV_FAMILY_TREE_LINK",
+    }.items():
+        override = env.get(variable)
+        if override:
+            server[key] = {"type": "GET", "url": override}
+        elif override is None and key in template:
             server[key] = template[key]
     for key, (method, suffix) in ENDPOINTS.items():
         server[key] = {"type": method, "url": base + suffix}
@@ -73,6 +90,7 @@ def source_config(source_id, env, portal_domain, template):
 def configure(base, sources, portal_domain):
     config = copy.deepcopy(base)
     servers = []
+    lis = None
     endpoints = set()
     for source_id, env in sources:
         profiles = env.get("COMPOSE_PROFILES", "").split(",")
@@ -84,13 +102,41 @@ def configure(base, sources, portal_domain):
             raise ValueError(f"{source_id}: another source already uses {endpoint}")
         endpoints.add(endpoint)
         servers.append(server)
+        if (env.get("GCV_DATASET") or source_id) == "lis":
+            lis = source_id
     if not servers:
         raise ValueError(
             "configure at least one services or all profile in instances/*.env"
         )
     config["servers"] = servers
-    config["dashboard"]["examples"] = []
+    # The bundled example links use the LIS matrix key and pin comparisons to LIS.
+    if "examples" in config.get("dashboard", {}):
+        examples = config["dashboard"]["examples"]
+
+        def lis_link(example):
+            example = example.replace("gene;lis=", f"gene;{lis}=")
+            return re.sub(r"([?&]sources=)lis(?=[&'\"#]|$)", rf"\g<1>{lis}", example)
+
+        config["dashboard"]["examples"] = [
+            lis_link(example) if lis else example
+            for example in examples
+            if lis or "gene;lis=" not in example
+        ]
     return config
+
+
+def verify_source(origin, server, entry):
+    request = Request(
+        urljoin(origin, server["genes"]["url"]),
+        data=json.dumps({"genes": [entry["gene"]]}).encode(),
+        headers={"Content-Type": "application/json"},
+    )
+    with urlopen(request, timeout=20) as response:
+        genes = json.load(response)["genes"]
+    if not any(
+        g["name"] == entry["gene"] and g["family"] == entry["family"] for g in genes
+    ):
+        raise ValueError(f"expected {entry['gene']} in {entry['family']}")
 
 
 def main():
@@ -122,6 +168,26 @@ def main():
     config = configure(
         json.loads((ROOT / "config/config.json").read_text()), sources, domain
     )
+    if len(sys.argv) > 1:
+        if len(sys.argv) != 3 or sys.argv[1] != "--verify":
+            raise ValueError("usage: configure.py [--verify PORTAL_ORIGIN]")
+        failures = []
+        settings = dict(sources)
+        for server in config["servers"]:
+            source = server["id"]
+            dataset = settings[source].get("GCV_DATASET") or source
+            entry = DATASETS.get(dataset)
+            if entry is None:
+                failures.append(f"{source}: no reference gene configured")
+                continue
+            try:
+                verify_source(sys.argv[2], server, entry)
+                print(f"{source}: verified")
+            except (URLError, TimeoutError, KeyError, ValueError) as error:
+                failures.append(f"{source}: {error}")
+        if failures:
+            raise ValueError("\n".join(failures))
+        return
     directory = ROOT / "federation/generated"
     directory.mkdir(exist_ok=True)
     with tempfile.NamedTemporaryFile(mode="w", dir=directory, delete=False) as f:

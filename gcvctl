@@ -3,7 +3,7 @@
 # named for, and configured by, instances/<name>.env, behind the shared proxy in proxy/.
 #
 #   ./gcvctl up                      start the shared proxy, configured instances and portal
-#   ./gcvctl portal [config|down]    start/refresh, render config only, or stop the portal
+#   ./gcvctl portal [config|down|verify ORIGIN]    start/refresh, render config only, or stop the portal
 #   ./gcvctl proxy                   start the shared proxy
 #   ./gcvctl up <name>... | all      start instances, fetching each one's RDB_URL if set
 #   ./gcvctl down <name>... | all    stop instances
@@ -85,6 +85,8 @@ case $command in
   portal)
     case ${1:-up} in
       config) python3 federation/configure.py ;;
+      verify) [ "$#" -eq 2 ] || usage
+          python3 federation/configure.py --verify "$2" ;;
       down) portal_compose down ;;
       up) python3 federation/configure.py && start_proxy && portal_compose up --build -d ;;
       *) usage ;;
