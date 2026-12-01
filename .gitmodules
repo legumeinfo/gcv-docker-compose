@@ -5,3 +5,4 @@
 [submodule "microservices"]
 	path = microservices
 	url = https://github.com/legumeinfo/microservices
+	branch = main
