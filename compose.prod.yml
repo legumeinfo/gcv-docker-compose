@@ -58,6 +58,12 @@ services:
       - "traefik.zone=${COMPOSE_PROJECT_NAME}"
     restart: always
 
+  macro_synteny_paf:
+    image: ghcr.io/legumeinfo/microservices-macro_synteny_paf:1.3.3
+    labels:
+      - "traefik.zone=${COMPOSE_PROJECT_NAME}"
+    restart: always
+
   micro_synteny_search:
     image: ghcr.io/legumeinfo/microservices-micro_synteny_search:1.3.0
     labels:
