@@ -1,6 +1,8 @@
 [submodule "gcv"]
 	path = gcv
 	url = https://github.com/legumeinfo/gcv
+	branch = figures
 [submodule "microservices"]
 	path = microservices
 	url = https://github.com/legumeinfo/microservices
+	branch = main
