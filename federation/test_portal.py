@@ -20,9 +20,22 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class PortalConfigTest(unittest.TestCase):
     def test_production_groups_and_local_aliases(self):
-        ids = set("""arachis cicer glycine glycine_fam3 lis lis_fam3 medicago
-                     arachis_pan3 cicer_pan3 glycine_pan5 legsffam3 medicago_pan3
-                     phaseolus phaseolus_pan3 phaseolus_ucd vigna vigna_pan4""".split())
+        by_base = {
+            "legfed_v1_0": {
+                "arachis", "cicer", "glycine", "lis", "medicago",
+                "phaseolus", "phaseolus_ucd", "vigna",
+            },
+            "Legume.fam3": {"lis_fam3", "glycine_fam3"},
+            "LegSF.fam3": {"legsffam3"},
+            "Arachis.pan3": {"arachis_pan3"},
+            "Cicer.pan3": {"cicer_pan3"},
+            "Glycine.pan5": {"glycine_pan5"},
+            "Medicago.pan3": {"medicago_pan3"},
+            "Phaseolus.pan3": {"phaseolus_pan3"},
+            "Vigna.pan4": {"vigna_pan4"},
+        }
+        expected = {name: base for base, names in by_base.items() for name in names}
+        ids = set(expected)
         self.assertEqual(ids, set(portal.DATASETS))
         base = json.loads((ROOT / "config/config.json").read_text())
 
@@ -42,24 +55,10 @@ class PortalConfigTest(unittest.TestCase):
         for server in config["servers"]:
             self.assertEqual(server["genes"]["url"], f"/api/{server['id']}/genes")
         groups = {s["id"]: s["familyBase"] for s in config["servers"]}
-        self.assertEqual(len(set(groups.values())), 9)
-        self.assertEqual(
-            {id for id, group in groups.items() if group == groups["lis"]},
-            {
-                "lis",
-                "arachis",
-                "cicer",
-                "glycine",
-                "medicago",
-                "phaseolus",
-                "phaseolus_ucd",
-                "vigna",
-            },
-        )
-        self.assertEqual(
-            {id for id, group in groups.items() if group == groups["lis_fam3"]},
-            {"lis_fam3", "glycine_fam3"},
-        )
+        self.assertEqual(groups, expected)
+        for name, family_base in expected.items():
+            with self.subTest(dataset=name):
+                self.assertTrue(portal.DATASETS[name]["family"].startswith(family_base + "."))
         custom = instance("custom")
         custom[1]["GCV_FAMILY_TREE_LINK"] = ""
         aliased = portal.configure(
