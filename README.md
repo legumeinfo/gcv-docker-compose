@@ -22,7 +22,7 @@ cp instances/glycine.env.sample instances/glycine.env
 cp instances/arachis.env.sample instances/arachis.env
 ```
 
-Set `DOMAIN` in the top-level `.env` and the instance files to the public hostname (default `localhost`). Set each instance's unique `MICROSERVICES_PATH` and point `REDIS_DATA_DIR` at its existing database directory, supply an `RDB_URL`, or load it as described below. For production, terminate HTTPS at your edge and forward the public Host and paths to the shared proxy.
+Set `DOMAIN` in the top-level `.env` and the instance files to the public hostname (default `localhost`). Set `MICROSERVICES_PATH=/api/<instance>` in each instance file (for example, `/api/lis`). The shared proxy returns HTTP 404 for unmatched API requests. Point `REDIS_DATA_DIR` at its existing database directory, supply an `RDB_URL`, or load it as described below. For production, terminate HTTPS at your edge and forward the public Host and paths to the shared proxy.
 
 ```sh
 ./gcvctl portal config   # validate the registry and generate the frontend config

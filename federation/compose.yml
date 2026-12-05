@@ -14,7 +14,7 @@ services:
       - traefik.enable=true
       - gcv.proxy=shared
       - traefik.docker.network=${GCV_NETWORK:-gcv}
-      - traefik.http.routers.gcv-federation-portal.rule=Host(`${DOMAIN:-localhost}`)
+      - traefik.http.routers.gcv-federation-portal.rule=Host(`${DOMAIN:-localhost}`) && !Path(`/api`) && !PathPrefix(`/api/`)
       - traefik.http.routers.gcv-federation-portal.priority=1
       - traefik.http.routers.gcv-federation-portal.entrypoints=web
       - traefik.http.services.gcv-federation-portal.loadbalancer.server.port=80

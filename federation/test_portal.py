@@ -1,6 +1,8 @@
 """Exercise the operator entry point with real Compose interpolation, without containers."""
 
 from unittest.mock import patch
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
 from io import BytesIO
 import json
 import os
@@ -174,7 +176,7 @@ class PortalConfigTest(unittest.TestCase):
                 portal["services"]["portal"]["labels"][
                     "traefik.http.routers.gcv-federation-portal.rule"
                 ],
-                "Host(`localhost`)",
+                "Host(`localhost`) && !Path(`/api`) && !PathPrefix(`/api/`)",
             )
             with (root / "instances/lis.env").open("a") as f:
                 f.write("GCV_PUBLIC_API=/api/glycine\n")
@@ -182,6 +184,22 @@ class PortalConfigTest(unittest.TestCase):
                 run("./gcvctl", "portal", "config", check=False).returncode, 0
             )
             self.assertEqual(original, generated.read_bytes())
+
+
+    @unittest.skipUnless(os.environ.get("GCV_PORTAL_ORIGIN"), "requires a running portal")
+    def test_unclaimed_api_paths_return_404(self):
+        origin = os.environ["GCV_PORTAL_ORIGIN"].rstrip("/")
+        # gcv-proxy is reserved and cannot be a source ID.
+        for path, data in [("/api", None), ("/api/", None), ("/api/gcv-proxy/genes", b"{}")]:
+            with self.subTest(path=path):
+                request = Request(origin + path, data=data, headers={"Content-Type": "application/json"})
+                with self.assertRaises(HTTPError) as error:
+                    with urlopen(request, timeout=10):
+                        pass
+                with error.exception as response:
+                    self.assertEqual(response.code, 404)
+        with urlopen(origin + "/docs", timeout=10) as response:
+            self.assertEqual(response.headers.get_content_type(), "text/html")
 
 
 if __name__ == "__main__":
