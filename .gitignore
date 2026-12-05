@@ -3,6 +3,9 @@
 
 # instance configuration, written per deployment
 instances/*.env
+/instances.yaml
+/data/*/dump.rdb.url
+/data/*/dump.rdb.part
 
 federation/generated/
 __pycache__/

@@ -1,9 +1,9 @@
 #!/bin/sh
-# Runs several GCV instances from this one checkout. Each instance is a Compose project
-# named for, and configured by, instances/<name>.env, behind the shared proxy in proxy/.
+# Runs the datasets declared in instances.yaml behind the shared proxy in proxy/.
+# Each key is the source ID, Compose project, API path segment and data directory name.
 #
 #   ./gcvctl up                      start the shared proxy, configured instances and portal
-#   ./gcvctl portal [config|down|verify ORIGIN]    start/refresh, render config only, or stop the portal
+#   ./gcvctl portal [config [FILE]|down|verify ORIGIN]    start/refresh, render config only, or stop the portal
 #   ./gcvctl proxy                   start the shared proxy
 #   ./gcvctl up <name>... | all      start instances, fetching each one's RDB_URL if set
 #   ./gcvctl down <name>... | all    stop instances
@@ -11,8 +11,8 @@
 #   ./gcvctl ls                      list the instances
 #   ./gcvctl compose <name> <args>   run any docker compose command for one instance
 #
-# all is every instance in instances/. An instance's database and load scripts are in
-# data/<name>/ unless its env file sets REDIS_DATA_DIR or INITDB_DIR.
+# all selects every configured instance. Redis reads data/<name>/dump.rdb.
+# Set GCV_INSTANCES_FILE to select another inventory.
 
 set -eu
 cd "$(dirname "$0")"
@@ -22,7 +22,14 @@ usage() {
   exit 2
 }
 
+has_inventory() {
+  [ -n "${GCV_INSTANCES_FILE+x}" ] || [ -e instances.yaml ]
+}
+
 instance_compose() (
+  if has_inventory; then
+    exec python3 federation/inventory.py compose "$@"
+  fi
   name=$1
   shift
   env=instances/$name.env
@@ -38,6 +45,10 @@ instance_compose() (
 )
 
 names() {
+  if has_inventory; then
+    python3 federation/inventory.py ls
+    return
+  fi
   for env in instances/*.env; do
     if [ -f "$env" ]; then basename "$env" .env; fi
   done
@@ -48,14 +59,15 @@ each() {
   shift
   [ $# -gt 0 ] || usage
   if [ "$*" = all ] && [ "$action" != load ]; then
-    if [ -f instances/all.env ]; then
+    if ! has_inventory && [ -f instances/all.env ]; then
       echo "gcvctl: all means every instance, so an instance can't be named all" >&2
       exit 1
     fi
     # Instance names have no spaces or glob characters.
-    set -- $(names)
+    configured=$(names) || exit 1
+    set -- $configured
     if [ $# -eq 0 ]; then
-      echo "gcvctl: no instances (instances/*.env)" >&2
+      echo "gcvctl: no instances configured; copy instances.yaml.example to instances.yaml" >&2
       exit 1
     fi
   fi
@@ -84,7 +96,13 @@ case $command in
   proxy) start_proxy ;;
   portal)
     case ${1:-up} in
-      config) python3 federation/configure.py ;;
+      config)
+        case $# in
+          1) python3 federation/configure.py ;;
+          2) python3 federation/configure.py --output "$2" ;;
+          *) usage ;;
+        esac
+        ;;
       verify) [ "$#" -eq 2 ] || usage
           python3 federation/configure.py --verify "$2" ;;
       down) portal_compose down ;;

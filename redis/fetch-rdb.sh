@@ -1,6 +1,6 @@
 #!/bin/sh
-# Puts the database at RDB_URL in /data/dump.rdb before Redis starts; a no-op when
-# RDB_URL is unset.
+# Puts the database at RDB_URL in /data/dump.rdb before Redis starts, or checks
+# for a required local snapshot.
 #
 # The URL last fetched is kept in dump.rdb.url, so a new RDB_URL fetches anew. RDB_SHA256,
 # when set, must match the download and is checked against the database in place. A
@@ -9,8 +9,14 @@
 
 set -eu
 
-[ -n "${RDB_URL:-}" ] || exit 0
 rdb=/data/dump.rdb
+if [ -z "${RDB_URL:-}" ]; then
+  if [ "${RDB_REQUIRE_EXISTING:-false}" = true ] && { [ ! -f "$rdb" ] || [ ! -s "$rdb" ]; }; then
+    echo "Restore this instance's snapshot to $rdb before starting Redis." >&2
+    exit 1
+  fi
+  exit 0
+fi
 
 digest() {
   sha256sum "$1" | cut -d' ' -f1

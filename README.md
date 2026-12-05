@@ -11,18 +11,33 @@ git clone --recurse-submodules https://github.com/legumeinfo/gcv-docker-compose.
 
 ## Quick start with one federated GCV
 
-One portal at `/` searches the configured datasets. Each backend is a separate Compose project with its own Redis data directory and API prefix. The dataset ID comes from the instance filename and is part of shareable gene URLs. Keep it stable when changing a display name or API address.
+One GCV at `/` searches the datasets in `instances.yaml`. Each key is the GCV source ID,
+Compose project name, API path segment, and directory name under `data/`. Use lowercase
+letters and digits with single hyphens between words. Choose stable IDs because users
+share links containing them. The optional `name` is the label shown in the Source column.
 
-From a checkout with the submodules initialized, create an env file for each dataset you actually serve. For example:
+Install Python 3 with PyYAML (for example, the Debian package `python3-yaml`) and Docker
+Compose. From a checkout with its submodules initialized:
 
 ```sh
 git submodule update --init gcv microservices
-cp instances/lis.env.sample instances/lis.env
-cp instances/glycine.env.sample instances/glycine.env
-cp instances/arachis.env.sample instances/arachis.env
+cp instances.yaml.example instances.yaml
 ```
 
-Set `DOMAIN` in the top-level `.env` and the instance files to the public hostname (default `localhost`). Set `MICROSERVICES_PATH=/api/<instance>` in each instance file (for example, `/api/lis`). The shared proxy returns HTTP 404 for unmatched API requests. Point `REDIS_DATA_DIR` at its existing database directory, supply an `RDB_URL`, or load it as described below. For production, terminate HTTPS at your edge and forward the public Host and paths to the shared proxy.
+Edit the inventory to list the datasets you serve. For example, this entry reads
+`data/lis-fam3/dump.rdb` and serves its genes at `/api/lis-fam3/genes`.
+
+```yaml
+instances:
+  lis-fam3:
+    name: LIS fam3
+    redis:
+      requireExisting: true
+```
+
+Set `DOMAIN` in the top-level `.env` to the public hostname (default `localhost`).
+For production, terminate HTTPS at your edge and forward the public Host and paths to
+the shared proxy. Unclaimed API paths return HTTP 404.
 
 ```sh
 ./gcvctl portal config   # validate the registry and generate the frontend config
@@ -31,13 +46,21 @@ Set `DOMAIN` in the top-level `.env` and the instance files to the public hostna
 
 Open the root of the public hostname (locally, `http://localhost/`). This workflow uses Python 3 and Docker Compose and builds the portal from the pinned GCV submodule. Set `GCV_FRONTEND_DIR` to an absolute path to build a different checkout. Source configuration is generated in `federation/generated/config.json`; nginx reads updates on the next browser reload. Run `./gcvctl portal config` after adding, removing or renaming a dataset. Use `./gcvctl portal down` to stop only the frontend.
 
-**Existing hosted backends.** To pilot against running stacks, set `GCV_PUBLIC_API` in each instance env to the browser-visible API prefix. Use the prefix from its deployed configuration, which can differ from its GCV page path. Use same-origin paths routed by your edge or absolute HTTPS URLs with CORS support for both HTTP and gRPC-Web. Run `./gcvctl portal` to start just the proxy and frontend.
+**Existing hosted backends.** To point the frontend at an already hosted API, set
+`publicApi` on its inventory entry to the browser-visible prefix. Use a same-origin path
+routed by your edge or an absolute HTTPS URL with CORS support for HTTP and gRPC-Web.
+Run `./gcvctl portal` to start just the proxy and frontend.
 
 **Overlapping coverage.** GCV searches gene identifiers and genomic regions across the selected sources. If a gene matches in two databases, the results table displays one row per source. Use the Source column to choose the intended record. Each gene link includes its source ID.
 
-The [dataset registry](federation/datasets.json) maps the 17 production datasets to their gene family bases. Create `instances/<dataset>.env` with `COMPOSE_PROFILES=services`, `DOMAIN`, and a unique `MICROSERVICES_PATH` for each database you serve. When an instance uses a different name, such as `local-lis`, set `GCV_DATASET=lis`. The filename remains its public source ID. An unregistered instance compares only within itself by default. Set `GCV_FAMILY_BASE` to declare its family namespace. Each source can also override the template's gene, region, and family tree links with `GCV_GENE_LINKS`, `GCV_REGION_LINKS`, and `GCV_FAMILY_TREE_LINK`. An empty override disables that link.
+The [dataset registry](federation/datasets.json) maps known source IDs to gene family
+bases and reference genes. Keep scientific identifiers such as `legfed_v1_0` exactly as
+published. An unregistered source compares only within itself by default. Set
+`familyBase` to declare its family namespace. Per-source `geneLinks`, `regionLinks` and
+`familyTreeLink` strings override the corresponding URL from the frontend template
+(`config/config.json`). An empty string disables that link.
 
-Search covers every enabled dataset by default. Opening a result compares it with sources that share its family base. Selecting references from several bases produces separate groups in the viewer. Family names and gene names can repeat across databases. Source IDs in a gene URL preserve which records were selected. The viewer URL only needs analysis settings that differ from its defaults, or explicit source restrictions.
+Search covers every enabled dataset by default. Opening a result compares it with sources that share its family base. Selecting references from several bases produces separate groups in the viewer. Family names and gene names can repeat across databases. Source IDs in a gene URL preserve which records were selected. The viewer URL records the analysis settings and selected sources.
 
 After starting the services, run `./gcvctl portal verify http://localhost:18080` (replace the origin for your deployment). This looks up each registered dataset's reference gene through its configured API and checks its exact family assignment. It reports endpoints that fail or return an unexpected family. This is a smoke test for routing and family assignments, and closely related databases can share the same probe.
 
@@ -163,20 +186,28 @@ This includes instructions on how to use the `redis_loader` to load data from a 
 
 ## Several Instances on One Host
 One checkout can run any number of instances, each a Compose project with its own database, behind one shared reverse proxy.
-The `gcvctl` script runs them:
+Use `gcvctl` from the checkout:
+
 ```console
-./gcvctl proxy            # start the shared proxy, once
-./gcvctl up glycine       # start the instance configured by instances/glycine.env
-./gcvctl up all           # start every instance in instances/
-./gcvctl ls               # list the configured instances
+./gcvctl proxy            # start the shared proxy
+./gcvctl up glycine       # start one backend
+./gcvctl up all           # start every backend in the inventory
+./gcvctl ls               # list source IDs
 ./gcvctl down glycine     # or ./gcvctl down all
 ```
 
-Each instance is configured by `instances/<name>.env`; copy `instances/example.env.sample` to start one.
-Its `MICROSERVICES_PATH` must be unique: the shared proxy routes everything under it to that instance's own reverse proxy, which it finds by the labels `compose.shared.yml` gives it.
-With `COMPOSE_PROFILES=all`, the instance's GCV web app is routed everything under its `GCV_PATH`, which must be unique too, and reads its `GCV_CONFIG`.
-Starting an instance is therefore all it takes to route it; no proxy configuration needs editing.
-An instance's database is stored in `data/<name>/redis/`.
+The default inventory is `instances.yaml`. Set `GCV_INSTANCES_FILE` to select a different
+file. All managed backend projects share the host settings in `.env` and run the
+`services` profile. The instance ID determines the proxy routes without further edits.
+Deployments that still use `instances/*.env` can continue running them until an inventory
+is selected. Once selected, the YAML supplies the complete list.
+
+When migrating, inspect the old Redis container's `/data` mount and stop its project.
+Move its contents, including any `dump.rdb.url` marker, into `data/<new-id>/` before
+starting the new project. Check the destination for existing files first. For a
+loader-backed instance put its verified scripts in `data/<new-id>/docker-entrypoint-initdb.d/`.
+Keep the original configs and snapshots until the new public routes pass verification.
+Existing links that use a renamed ID need the new ID in their gene path and source parameters.
 
 The reverse proxies expect [rootless Docker](https://docs.docker.com/engine/security/rootless/)'s socket, `$XDG_RUNTIME_DIR/docker.sock`; with rootful Docker, point them at its socket instead:
 ```console
@@ -184,13 +215,13 @@ export DOCKER_SOCKET=/var/run/docker.sock
 ```
 Rootless Docker binds the shared proxy's default port, 80, only if unprivileged ports start at 80 or below (`sysctl net.ipv4.ip_unprivileged_port_start`); otherwise set `PROXY_PORT` to a higher one.
 
-An instance gets its database in one of three ways:
-- **Prebuilt:** set `RDB_URL` (and preferably `RDB_SHA256`) and the database is downloaded before Redis starts. Change `RDB_URL` and run `./gcvctl up <name>` again to replace it; Redis restarts to read it.
-- **Loaded:** put load scripts in `data/<name>/docker-entrypoint-initdb.d/` and run `./gcvctl load <name>`, as described in [Loading Data](#loading-data).
-- **Local:** leave `RDB_URL` unset and put a database at `data/<name>/redis/dump.rdb`, or set `REDIS_DATA_DIR` to the directory holding one, such as an older deployment's `data/redis`. Redis only reads it, since it never saves.
+An inventory entry's optional `redis` mapping controls how the database is provisioned:
 
-A database that wasn't fetched from `RDB_URL` is never replaced by one that is: with `RDB_URL` set, `./gcvctl up` refuses until the database is moved away.
+- **Local snapshot.** Set `requireExisting: true` and place a nonempty `dump.rdb` directly in `data/<id>/`. A missing snapshot stops startup. In this mode the loader mounts a guard that refuses to populate an empty database from scripts.
+- **Downloaded snapshot.** Set `url` and preferably `sha256`. The downloader records the upstream URL in `dump.rdb.url` and uses `dump.rdb.part` during transfer. Keep these filenames reserved. The upstream filename can differ from the instance ID. Updating `url` and running `./gcvctl up <id>` refreshes the database. Downloads never replace a manually supplied snapshot.
+- **Loaded database.** Omit `url` and `requireExisting`. Put load scripts in `data/<id>/docker-entrypoint-initdb.d/` and run `./gcvctl load <id>`, as described in [Loading Data](#loading-data).
 
+Set `redis.startPeriod` to override the shared Redis healthcheck startup period for a larger dataset.
 
 ## Environment Variables
 The services defined in the Compose files can be configured via the following environment variables.
@@ -233,11 +264,15 @@ This value will need to be increased when loading a relatively large Redis `.rdb
 See the [Docker Compose documentation](https://docs.docker.com/compose/compose-file/#specifying-durations) for valid values.
 
 
-### `REDIS_DATA_DIR` (default: `./data/redis`; `./data/<name>/redis` with `gcvctl`)
+### `REDIS_DATA_DIR` (default: `./data/redis`; `./data/<id>` with a federated inventory)
 The host directory holding the Redis database file.
 
 ### `INITDB_DIR` (default: `./data/docker-entrypoint-initdb.d`; `./data/<name>/docker-entrypoint-initdb.d` with `gcvctl`)
 The host directory of scripts the `redis_loader` service runs when the database is empty.
+
+### `RDB_REQUIRE_EXISTING` (default: `false`)
+
+Set to `true` for an instance provisioned from a local snapshot. With `RDB_URL` unset, Redis starts only if its data directory contains a nonempty `dump.rdb` file.
 
 ### `RDB_URL` and `RDB_SHA256` (default: unset)
 A prebuilt database to download into `REDIS_DATA_DIR` before Redis starts, and its SHA-256 digest.
@@ -263,7 +298,7 @@ This directory contains the `config.json` file used to configure the GCV web app
 
 ### `data/`
 This directory is where data related to the microservices is stored.
-The `redis/` subdirectory is where the Redis `.rdb` database file generated when you load data is stored, allowing data to persist between container restarts.
+Federated deployments keep each snapshot at `data/<id>/dump.rdb`. In a standalone deployment, the `redis/` subdirectory is where the Redis `.rdb` database file generated when you load data is stored, allowing data to persist between container restarts.
 And the `docker-entrypoint-initdb.d/` subdirectory is where custom scripts for loading data should be placed; see the [Loading Data](#loading-data) section for details.
 
 ### `envoy/`
@@ -272,4 +307,4 @@ This directory contains files related to the configuration of the Envoy service 
 ### `.env`
 This file contains values for environment variables and will be automatically read by Compose before parsing the Compose files.
 You can set the value of any of the environment variables discussed above in this file or tell Compose to load environment variables from a different file using the `--env-file` command-line flag.
-If you plan to deploy multiple instances of the microservices, we recommend using this flag with a different `.env` file for each instance, e.g. `.a.env` and `.b.env`. See the [Compose documentation](https://docs.docker.com/compose/env-file/) for details.
+Use the YAML inventory above to manage multiple federated backends.

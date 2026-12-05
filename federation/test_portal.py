@@ -21,20 +21,169 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class PortalConfigTest(unittest.TestCase):
+    def test_inventory_drives_compose_and_frontend(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "inventory.yaml"
+            rendered = Path(tmp) / "config.json"
+            digest = "a" * 64
+            url = "https://datasets.example/glycine_fam3.rdb"
+            path.write_text(
+                "instances:\n"
+                "  lis-fam3:\n    name: LIS fam3\n    redis: {requireExisting: true}\n"
+                f"  glycine-fam3:\n    redis: {{url: {url}, sha256: {digest}}}\n"
+            )
+            env = dict(
+                os.environ,
+                GCV_INSTANCES_FILE=str(path),
+                DOMAIN="portal.example",
+                DOCKER_SOCKET="/var/run/docker.sock",
+                REDIS_DATA_DIR="./wrong",
+                MICROSERVICES_PATH="/wrong",
+                RDB_URL="https://wrong.example/other.rdb",
+            )
+
+            def run(*args, check=True):
+                return subprocess.run(
+                    args, cwd=ROOT, env=env, text=True, capture_output=True, check=check
+                )
+
+            self.assertEqual(
+                run("./gcvctl", "ls").stdout.splitlines(), ["lis-fam3", "glycine-fam3"]
+            )
+            run("./gcvctl", "portal", "config", str(rendered))
+            servers = json.loads(rendered.read_text())["servers"]
+            self.assertEqual([s["id"] for s in servers], ["lis-fam3", "glycine-fam3"])
+            for server in servers:
+                name = server["id"]
+                self.assertEqual(server["familyBase"], "Legume.fam3")
+                self.assertEqual(server["genes"]["url"], f"/api/{name}/genes")
+                config = json.loads(
+                    run(
+                        "./gcvctl", "compose", name, "config", "--format", "json"
+                    ).stdout
+                )
+                self.assertEqual(config["name"], name)
+                services = config["services"]
+                self.assertNotIn("gcv", services)
+                self.assertIn("macro_synteny_paf", services)
+                self.assertEqual(
+                    services["genes"]["labels"]["traefik.http.routers.genes.rule"],
+                    f"Host(`portal.example`) && Path(`/api/{name}/genes`)",
+                )
+                for service in ("redis", "redis_data"):
+                    mount = next(
+                        v
+                        for v in services[service]["volumes"]
+                        if v["target"] == "/data"
+                    )
+                    self.assertEqual(Path(mount["source"]), ROOT / "data" / name)
+                loader_config = json.loads(
+                    run(
+                        "./gcvctl",
+                        "compose",
+                        name,
+                        "--profile",
+                        "redis_loader",
+                        "config",
+                        "--format",
+                        "json",
+                    ).stdout
+                )
+                loader = loader_config["services"]["redis_loader"]
+                scripts = next(
+                    v
+                    for v in loader["volumes"]
+                    if v["target"] == "/docker-entrypoint-initdb.d"
+                )
+                expected_dir = ROOT / (
+                    "redis/snapshot-only"
+                    if name == "lis-fam3"
+                    else f"data/{name}/docker-entrypoint-initdb.d"
+                )
+                self.assertEqual(Path(scripts["source"]), expected_dir)
+                snapshot = services["redis_data"]["environment"]
+                expected = (
+                    (url, digest, "false")
+                    if name == "glycine-fam3"
+                    else ("", "", "true")
+                )
+                self.assertEqual(
+                    tuple(
+                        snapshot[k]
+                        for k in ("RDB_URL", "RDB_SHA256", "RDB_REQUIRE_EXISTING")
+                    ),
+                    expected,
+                )
+            original = rendered.read_bytes()
+            for invalid in (
+                "  lis_fam3: {}",
+                "  lis--fam3: {}",
+                "  gcv-proxy: {}",
+                "  lis: {}\n  lis: {}",
+                "  lis: {name: LIS, name: wrong}",
+                "  lis: {redis: {directory: ../other}}",
+                "  lis: {redis: {requireExisting: 'false'}}",
+                "  lis: {redis: {requireExisting: true, url: " + url + "}}",
+                "  lis: {redis: {sha256: abc}}",
+            ):
+                with self.subTest(invalid=invalid):
+                    path.write_text("instances:\n" + invalid + "\n")
+                    failed = run(
+                        "./gcvctl", "portal", "config", str(rendered), check=False
+                    )
+                    self.assertNotEqual(failed.returncode, 0)
+                    self.assertTrue(failed.stderr.startswith("gcvctl:"), failed.stderr)
+                    self.assertEqual(rendered.read_bytes(), original)
+
+    @unittest.skipUnless(
+        (ROOT / "deploy/legumeinfo/instances.yaml").is_file(),
+        "requires the private deployment inventory",
+    )
+    def test_lis_deployment_uses_the_selected_snapshots(self):
+        path = ROOT / "deploy/legumeinfo/instances.yaml"
+        with patch.dict(os.environ, GCV_INSTANCES_FILE=str(path)):
+            settings = portal.inventory.load()
+        self.assertEqual(set(settings), set(portal.DATASETS))
+        releases = {
+            "arachis",
+            "cicer",
+            "glycine",
+            "glycine-fam3",
+            "lis",
+            "medicago",
+            "phaseolus",
+        }
+        for name, env in settings.items():
+            with self.subTest(dataset=name):
+                if name in releases:
+                    filename = name.replace("-", "_") + ".rdb"
+                    self.assertTrue(env["RDB_URL"].endswith("/" + filename))
+                    self.assertRegex(env["RDB_SHA256"], r"^[a-f0-9]{64}$")
+                else:
+                    self.assertEqual(env["RDB_URL"], "")
+                    self.assertEqual(env["RDB_REQUIRE_EXISTING"], "true")
+                    self.assertEqual(env["INITDB_DIR"], "./redis/snapshot-only")
+
     def test_production_groups_and_local_aliases(self):
         by_base = {
             "legfed_v1_0": {
-                "arachis", "cicer", "glycine", "lis", "medicago",
-                "phaseolus", "phaseolus_ucd", "vigna",
+                "arachis",
+                "cicer",
+                "glycine",
+                "lis",
+                "medicago",
+                "phaseolus",
+                "phaseolus-ucd",
+                "vigna",
             },
-            "Legume.fam3": {"lis_fam3", "glycine_fam3"},
+            "Legume.fam3": {"lis-fam3", "glycine-fam3"},
             "LegSF.fam3": {"legsffam3"},
-            "Arachis.pan3": {"arachis_pan3"},
-            "Cicer.pan3": {"cicer_pan3"},
-            "Glycine.pan5": {"glycine_pan5"},
-            "Medicago.pan3": {"medicago_pan3"},
-            "Phaseolus.pan3": {"phaseolus_pan3"},
-            "Vigna.pan4": {"vigna_pan4"},
+            "Arachis.pan3": {"arachis-pan3"},
+            "Cicer.pan3": {"cicer-pan3"},
+            "Glycine.pan5": {"glycine-pan5"},
+            "Medicago.pan3": {"medicago-pan3"},
+            "Phaseolus.pan3": {"phaseolus-pan3"},
+            "Vigna.pan4": {"vigna-pan4"},
         }
         expected = {name: base for base, names in by_base.items() for name in names}
         ids = set(expected)
@@ -97,6 +246,7 @@ class PortalConfigTest(unittest.TestCase):
             portal.verify_source("https://portal.example", source, reference)
         request = fetch.call_args.args[0]
         self.assertEqual(request.full_url, "https://portal.example/api/local-lis/genes")
+        self.assertEqual(request.get_header("User-agent"), "GCV-Portal-Verify")
         self.assertEqual(json.loads(request.data), {"genes": [reference["gene"]]})
         with patch.object(portal, "urlopen", return_value=response("other")):
             with self.assertRaisesRegex(ValueError, "expected"):
@@ -127,6 +277,8 @@ class PortalConfigTest(unittest.TestCase):
             env = dict(
                 os.environ, DOCKER_SOCKET="/var/run/docker.sock", DOMAIN="localhost"
             )
+
+            env.pop("GCV_INSTANCES_FILE", None)
 
             def run(*args, check=True):
                 return subprocess.run(
@@ -184,7 +336,6 @@ class PortalConfigTest(unittest.TestCase):
                 run("./gcvctl", "portal", "config", check=False).returncode, 0
             )
             self.assertEqual(original, generated.read_bytes())
-
 
     @unittest.skipUnless(os.environ.get("GCV_PORTAL_ORIGIN"), "requires a running portal")
     def test_unclaimed_api_paths_return_404(self):

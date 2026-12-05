@@ -1,0 +1,14 @@
+# Copy to instances.yaml. The keys are public source IDs and Compose project names.
+instances:
+  arachis:
+    name: Arachis collection
+    redis:
+      requireExisting: true
+  glycine:
+    name: Glycine collection
+    redis:
+      requireExisting: true
+  lis:
+    name: Legume Information System
+    redis:
+      requireExisting: true

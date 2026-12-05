@@ -1,5 +1,6 @@
-"""Build the portal's runtime config from the instance env files resolved by Compose."""
+"""Build the portal's runtime config from the backend inventory."""
 
+import argparse
 import copy
 import json
 import os
@@ -11,6 +12,11 @@ from pathlib import Path
 from urllib.parse import urljoin, urlsplit
 from urllib.request import Request, urlopen
 from urllib.error import URLError
+
+if __package__:
+    from . import inventory
+else:
+    import inventory
 
 ROOT = Path(__file__).resolve().parents[1]
 DATASETS = json.loads((ROOT / "federation/datasets.json").read_text())
@@ -30,6 +36,7 @@ def source_config(source_id, env, portal_domain, template):
         "prototype",
         "all",
         "gcv-federation",
+        "gcv-federation-portal",
         "gcv-proxy",
     }:
         raise ValueError(f"{source_id}: use a unique URL-friendly instance name")
@@ -66,7 +73,7 @@ def source_config(source_id, env, portal_domain, template):
         "name": env.get("GCV_SOURCE_NAME") or source_id,
     }
     dataset = env.get("GCV_DATASET") or source_id
-    entry = DATASETS.get(dataset, {})
+    entry = DATASETS.get(dataset.replace("_", "-"), {})
     if env.get("GCV_DATASET") and not entry:
         raise ValueError(f"{source_id}: unknown GCV_DATASET {dataset!r}")
     server["familyBase"] = (
@@ -106,7 +113,7 @@ def configure(base, sources, portal_domain):
             lis = source_id
     if not servers:
         raise ValueError(
-            "configure at least one services or all profile in instances/*.env"
+            "configure at least one backend in instances.yaml"
         )
     config["servers"] = servers
     # The bundled example links use the LIS matrix key and pin comparisons to LIS.
@@ -129,7 +136,11 @@ def verify_source(origin, server, entry):
     request = Request(
         urljoin(origin, server["genes"]["url"]),
         data=json.dumps({"genes": [entry["gene"]]}).encode(),
-        headers={"Content-Type": "application/json"},
+        headers={
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "User-Agent": "GCV-Portal-Verify",
+        },
     )
     with urlopen(request, timeout=20) as response:
         genes = json.load(response)["genes"]
@@ -140,6 +151,14 @@ def verify_source(origin, server, entry):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument("--verify", metavar="ORIGIN")
+    action.add_argument(
+        "--output", type=Path, default=ROOT / "federation/generated/config.json"
+    )
+    args = parser.parse_args()
+
     # Let Compose resolve quoting, interpolation and shell overrides exactly as on startup.
     def environment(env_file, project):
         output = subprocess.check_output(
@@ -161,34 +180,37 @@ def main():
         return dict(line.split("=", 1) for line in output.splitlines() if "=" in line)
 
     domain = environment(".env", "gcv-federation").get("DOMAIN", "localhost")
-    sources = [
-        (p.stem, environment(p, p.stem))
-        for p in sorted((ROOT / "instances").glob("*.env"))
-    ]
+    if inventory.use_inventory():
+        sources = [
+            (name, {**env, "DOMAIN": domain}) for name, env in inventory.load().items()
+        ]
+    else:
+        sources = [
+            (p.stem, environment(p, p.stem))
+            for p in sorted((ROOT / "instances").glob("*.env"))
+        ]
     config = configure(
         json.loads((ROOT / "config/config.json").read_text()), sources, domain
     )
-    if len(sys.argv) > 1:
-        if len(sys.argv) != 3 or sys.argv[1] != "--verify":
-            raise ValueError("usage: configure.py [--verify PORTAL_ORIGIN]")
+    if args.verify:
         failures = []
         settings = dict(sources)
         for server in config["servers"]:
             source = server["id"]
             dataset = settings[source].get("GCV_DATASET") or source
-            entry = DATASETS.get(dataset)
+            entry = DATASETS.get(dataset.replace("_", "-"))
             if entry is None:
                 failures.append(f"{source}: no reference gene configured")
                 continue
             try:
-                verify_source(sys.argv[2], server, entry)
+                verify_source(args.verify, server, entry)
                 print(f"{source}: verified")
             except (URLError, TimeoutError, KeyError, ValueError) as error:
                 failures.append(f"{source}: {error}")
         if failures:
             raise ValueError("\n".join(failures))
         return
-    directory = ROOT / "federation/generated"
+    directory = args.output.parent
     directory.mkdir(exist_ok=True)
     with tempfile.NamedTemporaryFile(mode="w", dir=directory, delete=False) as f:
         try:
@@ -196,7 +218,7 @@ def main():
             f.write("\n")
             f.flush()
             os.fchmod(f.fileno(), 0o644)
-            os.replace(f.name, directory / "config.json")
+            os.replace(f.name, args.output)
         finally:
             Path(f.name).unlink(missing_ok=True)
     print("Portal datasets: " + ", ".join(s["name"] for s in config["servers"]))

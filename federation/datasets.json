@@ -14,7 +14,7 @@
     "gene": "glyma.Wm82.gnm2.ann1.Glyma.U028600",
     "family": "legfed_v1_0.L_8CTK9B"
   },
-  "glycine_fam3": {
+  "glycine-fam3": {
     "familyBase": "Legume.fam3",
     "gene": "glyma.Wm82.gnm2.ann1.Glyma.U028600",
     "family": "Legume.fam3.04157"
@@ -24,7 +24,7 @@
     "gene": "phavu.G19833.gnm2.ann1.Phvul.L001637",
     "family": "legfed_v1_0.L_5HZS8J"
   },
-  "lis_fam3": {
+  "lis-fam3": {
     "familyBase": "Legume.fam3",
     "gene": "phavu.G19833.gnm2.ann1.Phvul.L001637",
     "family": "Legume.fam3.02084"
@@ -34,17 +34,17 @@
     "gene": "medtr.A17_HM341.gnm4.ann2.Medtr0024s0010",
     "family": "legfed_v1_0.L_6PRZWG"
   },
-  "arachis_pan3": {
+  "arachis-pan3": {
     "familyBase": "Arachis.pan3",
     "gene": "aradu.V14167.gnm1.ann1.Aradu.S87C9",
     "family": "Arachis.pan3.pan72156"
   },
-  "cicer_pan3": {
+  "cicer-pan3": {
     "familyBase": "Cicer.pan3",
     "gene": "cicar.ICC4958.gnm2.ann1.Ca_22163",
     "family": "Cicer.pan3.pan27374"
   },
-  "glycine_pan5": {
+  "glycine-pan5": {
     "familyBase": "Glycine.pan5",
     "gene": "glyma.Hefeng25_IGA1002.gnm1.ann1.SoyHF25_UR058060",
     "family": "Glycine.pan5.pan89973"
@@ -54,7 +54,7 @@
     "gene": "phavu.G19833.gnm2.ann1.Phvul.L001637",
     "family": "LegSF.fam3.10435"
   },
-  "medicago_pan3": {
+  "medicago-pan3": {
     "familyBase": "Medicago.pan3",
     "gene": "medtr.A17_HM341.gnm4.ann2.Medtr0002s0360",
     "family": "Medicago.pan3.pan51288"
@@ -64,12 +64,12 @@
     "gene": "phavu.G19833.gnm2.ann1.Phvul.L001637",
     "family": "legfed_v1_0.L_5HZS8J"
   },
-  "phaseolus_pan3": {
+  "phaseolus-pan3": {
     "familyBase": "Phaseolus.pan3",
     "gene": "phalu.G27455.gnm1.ann1.tig000020540190",
     "family": "Phaseolus.pan3.pan28009"
   },
-  "phaseolus_ucd": {
+  "phaseolus-ucd": {
     "familyBase": "legfed_v1_0",
     "gene": "UC-Haskell.phalu.G27455.gnm1.ann1.tig000019490020",
     "family": "legfed_v1_0.L_VM1M6F"
@@ -79,7 +79,7 @@
     "gene": "vigra.VC1973A.gnm6.ann1.Vradi0129s00290",
     "family": "legfed_v1_0.L_VSLKV8"
   },
-  "vigna_pan4": {
+  "vigna-pan4": {
     "familyBase": "Vigna.pan4",
     "gene": "vigra.VC1973A.gnm6.ann1.Vradi0129s00210",
     "family": "Vigna.pan4.pan29929"
