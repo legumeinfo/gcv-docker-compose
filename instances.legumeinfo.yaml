@@ -1,0 +1,91 @@
+# LIS's production inventory, kept as an example and a backup; copy it to instances.yaml.
+# Each key is a public source ID and Compose project name. Sources built from the Data
+# Store follow their gcv-<id> release, which each build replaces; gcvctl fetches the
+# database again whenever GitHub records a new digest for it. Sources with
+# requireExisting are snapshots restored into data/<id>/ by hand.
+instances:
+  arachis:
+    name: Arachis
+    redis:
+      url: https://github.com/matthewwiese/datastore-metadata/releases/download/gcv-arachis/arachis.rdb
+      startPeriod: 120s
+  arachis-pan3:
+    name: Arachis pan3
+    redis:
+      requireExisting: true
+      startPeriod: 120s
+  cicer:
+    name: Cicer
+    redis:
+      url: https://github.com/matthewwiese/datastore-metadata/releases/download/gcv-cicer/cicer.rdb
+      startPeriod: 120s
+  cicer-pan3:
+    name: Cicer pan3
+    redis:
+      requireExisting: true
+      startPeriod: 120s
+  glycine:
+    name: Glycine
+    redis:
+      url: https://github.com/matthewwiese/datastore-metadata/releases/download/gcv-glycine/glycine.rdb
+      startPeriod: 120s
+  glycine-fam3:
+    name: Glycine fam3
+    redis:
+      url: https://github.com/matthewwiese/datastore-metadata/releases/download/gcv-glycine-fam3/glycine-fam3.rdb
+      startPeriod: 120s
+  glycine-pan5:
+    name: Glycine pan5
+    redis:
+      requireExisting: true
+      startPeriod: 120s
+  legsffam3:
+    name: LegSF fam3
+    redis:
+      requireExisting: true
+      startPeriod: 120s
+  lis:
+    name: LIS
+    redis:
+      url: https://github.com/matthewwiese/datastore-metadata/releases/download/gcv-lis/lis.rdb
+      startPeriod: 120s
+  lis-fam3:
+    name: LIS fam3
+    redis:
+      requireExisting: true
+      startPeriod: 120s
+  medicago:
+    name: Medicago
+    redis:
+      url: https://github.com/matthewwiese/datastore-metadata/releases/download/gcv-medicago/medicago.rdb
+      startPeriod: 120s
+  medicago-pan3:
+    name: Medicago pan3
+    redis:
+      requireExisting: true
+      startPeriod: 120s
+  phaseolus:
+    name: Phaseolus
+    redis:
+      url: https://github.com/matthewwiese/datastore-metadata/releases/download/gcv-phaseolus/phaseolus.rdb
+      startPeriod: 120s
+  phaseolus-pan3:
+    name: Phaseolus pan3
+    redis:
+      requireExisting: true
+      startPeriod: 120s
+  phaseolus-ucd:
+    name: Phaseolus UCD
+    redis:
+      requireExisting: true
+      startPeriod: 120s
+  vigna:
+    name: Vigna
+    redis:
+      requireExisting: true
+      startPeriod: 120s
+  vigna-pan4:
+    name: Vigna pan4
+    redis:
+      requireExisting: true
+      startPeriod: 120s

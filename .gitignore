@@ -2,9 +2,9 @@
 *.rdb
 
 # instance configuration, written per deployment
-instances/*.env
 /instances.yaml
 /data/*/dump.rdb.url
+/data/*/dump.rdb.sha256
 /data/*/dump.rdb.part
 
 federation/generated/

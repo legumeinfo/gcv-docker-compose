@@ -22,36 +22,12 @@ usage() {
   exit 2
 }
 
-has_inventory() {
-  [ -n "${GCV_INSTANCES_FILE+x}" ] || [ -e instances.yaml ]
+instance_compose() {
+  python3 federation/inventory.py compose "$@"
 }
 
-instance_compose() (
-  if has_inventory; then
-    exec python3 federation/inventory.py compose "$@"
-  fi
-  name=$1
-  shift
-  env=instances/$name.env
-  if [ ! -f "$env" ]; then
-    echo "gcvctl: no instance $name ($env is missing)" >&2
-    exit 1
-  fi
-  grep -q '^REDIS_DATA_DIR=' "$env" || export REDIS_DATA_DIR="./data/$name/redis"
-  grep -q '^INITDB_DIR=' "$env" ||
-    export INITDB_DIR="./data/$name/docker-entrypoint-initdb.d"
-  docker compose --project-name "$name" --env-file "$env" \
-    -f compose.yml -f compose.prod.yml -f compose.shared.yml "$@"
-)
-
 names() {
-  if has_inventory; then
-    python3 federation/inventory.py ls
-    return
-  fi
-  for env in instances/*.env; do
-    if [ -f "$env" ]; then basename "$env" .env; fi
-  done
+  python3 federation/inventory.py ls
 }
 
 each() {
@@ -59,17 +35,9 @@ each() {
   shift
   [ $# -gt 0 ] || usage
   if [ "$*" = all ] && [ "$action" != load ]; then
-    if ! has_inventory && [ -f instances/all.env ]; then
-      echo "gcvctl: all means every instance, so an instance can't be named all" >&2
-      exit 1
-    fi
-    # Instance names have no spaces or glob characters.
+    # Instance names have no spaces or glob characters; the inventory is never empty.
     configured=$(names) || exit 1
     set -- $configured
-    if [ $# -eq 0 ]; then
-      echo "gcvctl: no instances configured; copy instances.yaml.example to instances.yaml" >&2
-      exit 1
-    fi
   fi
   for name; do
     echo "== $name"

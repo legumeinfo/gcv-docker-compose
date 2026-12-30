@@ -180,15 +180,9 @@ def main():
         return dict(line.split("=", 1) for line in output.splitlines() if "=" in line)
 
     domain = environment(".env", "gcv-federation").get("DOMAIN", "localhost")
-    if inventory.use_inventory():
-        sources = [
-            (name, {**env, "DOMAIN": domain}) for name, env in inventory.load().items()
-        ]
-    else:
-        sources = [
-            (p.stem, environment(p, p.stem))
-            for p in sorted((ROOT / "instances").glob("*.env"))
-        ]
+    sources = [
+        (name, {**env, "DOMAIN": domain}) for name, env in inventory.load().items()
+    ]
     config = configure(
         json.loads((ROOT / "config/config.json").read_text()), sources, domain
     )

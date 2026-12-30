@@ -21,10 +21,11 @@ Compose. From a checkout with its submodules initialized:
 
 ```sh
 git submodule update --init gcv microservices
-cp instances.yaml.example instances.yaml
+cp instances.legumeinfo.yaml instances.yaml
 ```
 
-Edit the inventory to list the datasets you serve. For example, this entry reads
+`instances.legumeinfo.yaml` is the Legume Information System's production inventory.
+Edit your copy to list the datasets you serve. For example, this entry reads
 `data/lis-fam3/dump.rdb` and serves its genes at `/api/lis-fam3/genes`.
 
 ```yaml
@@ -199,11 +200,9 @@ Use `gcvctl` from the checkout:
 The default inventory is `instances.yaml`. Set `GCV_INSTANCES_FILE` to select a different
 file. All managed backend projects share the host settings in `.env` and run the
 `services` profile. The instance ID determines the proxy routes without further edits.
-Deployments that still use `instances/*.env` can continue running them until an inventory
-is selected. Once selected, the YAML supplies the complete list.
 
 When migrating, inspect the old Redis container's `/data` mount and stop its project.
-Move its contents, including any `dump.rdb.url` marker, into `data/<new-id>/` before
+Move its contents, including any `dump.rdb.url` and `dump.rdb.sha256` markers, into `data/<new-id>/` before
 starting the new project. Check the destination for existing files first. For a
 loader-backed instance put its verified scripts in `data/<new-id>/docker-entrypoint-initdb.d/`.
 Keep the original configs and snapshots until the new public routes pass verification.
@@ -218,7 +217,8 @@ Rootless Docker binds the shared proxy's default port, 80, only if unprivileged 
 An inventory entry's optional `redis` mapping controls how the database is provisioned:
 
 - **Local snapshot.** Set `requireExisting: true` and place a nonempty `dump.rdb` directly in `data/<id>/`. A missing snapshot stops startup. In this mode the loader mounts a guard that refuses to populate an empty database from scripts.
-- **Downloaded snapshot.** Set `url` and preferably `sha256`. The downloader records the upstream URL in `dump.rdb.url` and uses `dump.rdb.part` during transfer. Keep these filenames reserved. The upstream filename can differ from the instance ID. Updating `url` and running `./gcvctl up <id>` refreshes the database. Downloads never replace a manually supplied snapshot.
+- **Downloaded snapshot.** Set `url`, and `sha256` to pin the database. The downloader records the upstream URL in `dump.rdb.url` and the database's digest in `dump.rdb.sha256`, and uses `dump.rdb.part` during transfer. Keep these filenames reserved. The upstream filename can differ from the instance ID. Updating `url` or `sha256` and running `./gcvctl up <id>` refreshes the database. Downloads never replace a manually supplied snapshot.
+- **Downloaded release asset.** For a GitHub release asset URL without `sha256`, such as `https://github.com/<owner>/<repo>/releases/download/<tag>/<file>.rdb`, `./gcvctl up <id>` reads the digest GitHub records for the asset and fetches the database again whenever it differs from `dump.rdb.sha256`. A release whose tag is replaced by each build is followed this way. If GitHub can't be reached, the database fetched before is kept. Set `GITHUB_TOKEN` in the environment to raise the API's limit of 60 unauthenticated requests an hour.
 - **Loaded database.** Omit `url` and `requireExisting`. Put load scripts in `data/<id>/docker-entrypoint-initdb.d/` and run `./gcvctl load <id>`, as described in [Loading Data](#loading-data).
 
 Set `redis.startPeriod` to override the shared Redis healthcheck startup period for a larger dataset.
@@ -277,6 +277,7 @@ Set to `true` for an instance provisioned from a local snapshot. With `RDB_URL` 
 ### `RDB_URL` and `RDB_SHA256` (default: unset)
 A prebuilt database to download into `REDIS_DATA_DIR` before Redis starts, and its SHA-256 digest.
 The download is skipped when the database in place came from the same URL and matches the digest, and a download that doesn't match is refused, leaving the database in place.
+With an inventory, `gcvctl` sets `RDB_SHA256` from GitHub for a release asset given without one.
 
 ### `GCV_IMAGE` (default: the release `compose.prod.yml` pins)
 The GCV web app's image, such as one built from a branch to try a feature on one instance: `docker build -t gcv:my-feature gcv` in the `gcv` submodule checked out to it, then `GCV_IMAGE=gcv:my-feature`.

@@ -1,7 +1,7 @@
 """Exercise the operator entry point with real Compose interpolation, without containers."""
 
 from unittest.mock import patch
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 from io import BytesIO
 import json
@@ -135,12 +135,8 @@ class PortalConfigTest(unittest.TestCase):
                     self.assertTrue(failed.stderr.startswith("gcvctl:"), failed.stderr)
                     self.assertEqual(rendered.read_bytes(), original)
 
-    @unittest.skipUnless(
-        (ROOT / "deploy/legumeinfo/instances.yaml").is_file(),
-        "requires the private deployment inventory",
-    )
-    def test_lis_deployment_uses_the_selected_snapshots(self):
-        path = ROOT / "deploy/legumeinfo/instances.yaml"
+    def test_lis_inventory_follows_each_built_sources_release(self):
+        path = ROOT / "instances.legumeinfo.yaml"
         with patch.dict(os.environ, GCV_INSTANCES_FILE=str(path)):
             settings = portal.inventory.load()
         self.assertEqual(set(settings), set(portal.DATASETS))
@@ -156,9 +152,12 @@ class PortalConfigTest(unittest.TestCase):
         for name, env in settings.items():
             with self.subTest(dataset=name):
                 if name in releases:
-                    filename = name.replace("-", "_") + ".rdb"
-                    self.assertTrue(env["RDB_URL"].endswith("/" + filename))
-                    self.assertRegex(env["RDB_SHA256"], r"^[a-f0-9]{64}$")
+                    asset = portal.inventory.RELEASE_ASSET.fullmatch(env["RDB_URL"])
+                    self.assertIsNotNone(asset, env["RDB_URL"])
+                    self.assertEqual(
+                        (asset["tag"], asset["asset"]), (f"gcv-{name}", f"{name}.rdb")
+                    )
+                    self.assertEqual(env["RDB_SHA256"], "")
                 else:
                     self.assertEqual(env["RDB_URL"], "")
                     self.assertEqual(env["RDB_REQUIRE_EXISTING"], "true")
@@ -263,17 +262,19 @@ class PortalConfigTest(unittest.TestCase):
                 "compose.shared.yml",
             ):
                 shutil.copy2(ROOT / name, root / name)
-            for name in ("federation", "config", "instances", "proxy"):
+            for name in ("federation", "config", "proxy"):
                 shutil.copytree(
                     ROOT / name,
                     root / name,
                     ignore=shutil.ignore_patterns("generated", "*.env", "__pycache__"),
                 )
-            for name in ("lis", "glycine", "arachis"):
-                shutil.copy(
-                    root / f"instances/{name}.env.sample",
-                    root / f"instances/{name}.env",
-                )
+            inventory = (
+                "instances:\n"
+                "  arachis: {name: Arachis collection}\n"
+                "  glycine: {name: Glycine collection}\n"
+                "  lis: {name: Legume Information System%s}\n"
+            )
+            (root / "instances.yaml").write_text(inventory % "")
             env = dict(
                 os.environ, DOCKER_SOCKET="/var/run/docker.sock", DOMAIN="localhost"
             )
@@ -330,11 +331,10 @@ class PortalConfigTest(unittest.TestCase):
                 ],
                 "Host(`localhost`) && !Path(`/api`) && !PathPrefix(`/api/`)",
             )
-            with (root / "instances/lis.env").open("a") as f:
-                f.write("GCV_PUBLIC_API=/api/glycine\n")
-            self.assertNotEqual(
-                run("./gcvctl", "portal", "config", check=False).returncode, 0
-            )
+            (root / "instances.yaml").write_text(inventory % ", publicApi: /api/glycine")
+            failed = run("./gcvctl", "portal", "config", check=False)
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertIn("another source already uses /api/glycine/", failed.stderr)
             self.assertEqual(original, generated.read_bytes())
 
     @unittest.skipUnless(os.environ.get("GCV_PORTAL_ORIGIN"), "requires a running portal")
@@ -351,6 +351,94 @@ class PortalConfigTest(unittest.TestCase):
                     self.assertEqual(response.code, 404)
         with urlopen(origin + "/docs", timeout=10) as response:
             self.assertEqual(response.headers.get_content_type(), "text/html")
+
+
+class ReleaseDigestTest(unittest.TestCase):
+    """A GitHub release asset without sha256 follows the digest GitHub records for it."""
+
+    URL = "https://github.com/owner/repo/releases/download/gcv-phaseolus/phaseolus.rdb"
+    API = "https://api.github.com/repos/owner/repo/releases/tags/gcv-phaseolus"
+
+    def setUp(self):
+        self.requests = []
+        self.release = {
+            "assets": [
+                {"name": "other.rdb", "digest": "sha256:" + "a" * 64},
+                {"name": "phaseolus.rdb", "digest": "sha256:" + "b" * 64},
+            ]
+        }
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        for patcher in (
+            patch.object(portal.inventory, "ROOT", self.root),
+            patch.object(
+                portal.inventory.urllib.request, "urlopen", side_effect=self.urlopen
+            ),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def urlopen(self, request, timeout):
+        self.requests.append(request)
+        if isinstance(self.release, Exception):
+            raise self.release
+        return BytesIO(json.dumps(self.release).encode())
+
+    def env(self, **redis):
+        return portal.inventory.instance_settings("phaseolus", {"redis": redis})
+
+    def digest(self, env, *args):
+        return portal.inventory.snapshot_digest("phaseolus", env, list(args))[
+            "RDB_SHA256"
+        ]
+
+    def record(self, url, digest):
+        data = self.root / "data" / "phaseolus"
+        data.mkdir(parents=True, exist_ok=True)
+        (data / "dump.rdb.url").write_text(url + "\n")
+        (data / "dump.rdb.sha256").write_text(digest + "\n")
+
+    def test_starting_reads_the_assets_digest(self):
+        with patch.dict(os.environ, GITHUB_TOKEN="token"):
+            self.assertEqual(self.digest(self.env(url=self.URL), "up", "-d"), "b" * 64)
+        (request,) = self.requests
+        self.assertEqual(request.full_url, self.API)
+        self.assertEqual(request.get_header("Authorization"), "Bearer token")
+
+    def test_other_commands_use_the_recorded_digest_without_asking(self):
+        self.assertEqual(self.digest(self.env(url=self.URL), "down"), "")
+        self.record(self.URL, "c" * 64)
+        self.assertEqual(self.digest(self.env(url=self.URL), "ps"), "c" * 64)
+        self.assertEqual(self.requests, [])
+
+    def test_a_pinned_digest_or_another_host_is_left_alone(self):
+        self.assertEqual(
+            self.digest(self.env(url=self.URL, sha256="d" * 64), "up"), "d" * 64
+        )
+        other = "https://datasets.example/releases/download/x/phaseolus.rdb"
+        self.assertEqual(self.digest(self.env(url=other), "up"), "")
+        self.assertEqual(self.requests, [])
+
+    def test_without_github_the_recorded_database_is_kept(self):
+        self.record(self.URL, "c" * 64)
+        for failure in (
+            URLError("unreachable"),
+            HTTPError(self.API, 404, "Not Found", {}, None),
+            {"assets": [{"name": "other.rdb", "digest": "sha256:" + "a" * 64}]},
+            {"assets": [{"name": "phaseolus.rdb", "digest": None}]},
+        ):
+            with self.subTest(failure=failure):
+                self.release = failure
+                with patch("sys.stderr") as stderr:
+                    self.assertEqual(self.digest(self.env(url=self.URL), "up"), "c" * 64)
+                self.assertIn("keeping the database fetched before", str(stderr.mock_calls))
+
+    def test_a_digest_recorded_for_another_url_is_ignored(self):
+        self.record(self.URL.replace("gcv-phaseolus", "gcv-old"), "c" * 64)
+        self.release = URLError("unreachable")
+        with patch("sys.stderr"):
+            self.assertEqual(self.digest(self.env(url=self.URL), "up"), "")
 
 
 if __name__ == "__main__":
