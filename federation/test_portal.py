@@ -172,7 +172,6 @@ class PortalConfigTest(unittest.TestCase):
                 "lis",
                 "medicago",
                 "phaseolus",
-                "phaseolus-ucd",
                 "vigna",
             },
             "Legume.fam3": {"lis-fam3", "glycine-fam3"},

@@ -74,11 +74,6 @@ instances:
     redis:
       requireExisting: true
       startPeriod: 120s
-  phaseolus-ucd:
-    name: Phaseolus UCD
-    redis:
-      requireExisting: true
-      startPeriod: 120s
   vigna:
     name: Vigna
     redis:
