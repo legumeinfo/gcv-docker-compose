@@ -20,9 +20,26 @@ else:
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def copy_checkout(root):
+    """Copy what gcvctl and Compose read into root, with the committed defaults as its
+    .env rather than the deployment's own."""
+    for name in ("gcvctl", "compose.yml", "compose.prod.yml", "compose.shared.yml"):
+        shutil.copy2(ROOT / name, root / name)
+    shutil.copy2(ROOT / ".env.example", root / ".env")
+    for name in ("federation", "config", "proxy"):
+        shutil.copytree(
+            ROOT / name,
+            root / name,
+            ignore=shutil.ignore_patterns("generated", "*.env", "__pycache__"),
+        )
+
+
 class PortalConfigTest(unittest.TestCase):
     def test_inventory_drives_compose_and_frontend(self):
         with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve() / "checkout"
+            root.mkdir()
+            copy_checkout(root)
             path = Path(tmp) / "inventory.yaml"
             rendered = Path(tmp) / "config.json"
             digest = "a" * 64
@@ -44,7 +61,7 @@ class PortalConfigTest(unittest.TestCase):
 
             def run(*args, check=True):
                 return subprocess.run(
-                    args, cwd=ROOT, env=env, text=True, capture_output=True, check=check
+                    args, cwd=root, env=env, text=True, capture_output=True, check=check
                 )
 
             self.assertEqual(
@@ -76,7 +93,7 @@ class PortalConfigTest(unittest.TestCase):
                         for v in services[service]["volumes"]
                         if v["target"] == "/data"
                     )
-                    self.assertEqual(Path(mount["source"]), ROOT / "data" / name)
+                    self.assertEqual(Path(mount["source"]), root / "data" / name)
                 loader_config = json.loads(
                     run(
                         "./gcvctl",
@@ -95,7 +112,7 @@ class PortalConfigTest(unittest.TestCase):
                     for v in loader["volumes"]
                     if v["target"] == "/docker-entrypoint-initdb.d"
                 )
-                expected_dir = ROOT / (
+                expected_dir = root / (
                     "redis/snapshot-only"
                     if name == "lis-fam3"
                     else f"data/{name}/docker-entrypoint-initdb.d"
@@ -253,21 +270,7 @@ class PortalConfigTest(unittest.TestCase):
     def test_overlapping_instances_and_failed_refresh(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            for name in (
-                "gcvctl",
-                "compose.yml",
-                "compose.prod.yml",
-                "compose.shared.yml",
-            ):
-                shutil.copy2(ROOT / name, root / name)
-            # The committed defaults, not the deployment's own .env.
-            shutil.copy2(ROOT / ".env.example", root / ".env")
-            for name in ("federation", "config", "proxy"):
-                shutil.copytree(
-                    ROOT / name,
-                    root / name,
-                    ignore=shutil.ignore_patterns("generated", "*.env", "__pycache__"),
-                )
+            copy_checkout(root)
             inventory = (
                 "instances:\n"
                 "  arachis: {name: Arachis collection}\n"
