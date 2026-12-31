@@ -255,12 +255,13 @@ class PortalConfigTest(unittest.TestCase):
             root = Path(tmp)
             for name in (
                 "gcvctl",
-                ".env",
                 "compose.yml",
                 "compose.prod.yml",
                 "compose.shared.yml",
             ):
                 shutil.copy2(ROOT / name, root / name)
+            # The committed defaults, not the deployment's own .env.
+            shutil.copy2(ROOT / ".env.example", root / ".env")
             for name in ("federation", "config", "proxy"):
                 shutil.copytree(
                     ROOT / name,
