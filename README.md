@@ -191,7 +191,7 @@ One checkout can run any number of instances, each a Compose project with its ow
 Use `gcvctl` from the checkout:
 
 ```console
-./gcvctl proxy            # start the shared proxy
+./gcvctl proxy            # start the shared proxy, and the webhook listener if configured
 ./gcvctl up glycine       # start one backend
 ./gcvctl up all           # start every backend in the inventory
 ./gcvctl ls               # list source IDs
@@ -223,6 +223,23 @@ An inventory entry's optional `redis` mapping controls how the database is provi
 - **Loaded database.** Omit `url` and `requireExisting`. Put load scripts in `data/<id>/docker-entrypoint-initdb.d/` and run `./gcvctl load <id>`, as described in [Loading Data](#loading-data).
 
 Set `redis.startPeriod` to override the shared Redis healthcheck startup period for a larger dataset.
+
+### Following rebuilt releases
+
+The shared proxy can run a webhook listener ([adnanh/webhook](https://github.com/adnanh/webhook), defined in `proxy/webhook.yml`) that runs `./gcvctl up all` when GitHub reports that datastore-metadata's `build-gcv` workflow succeeded. `gcvctl` then fetches each release-backed database whose digest changed, and restarts only those instances. `up all` also starts any instance in the inventory that was stopped, so take a source out of `instances.yaml` rather than only stopping it. The listener runs only where its secret is in place:
+
+```console
+mkdir -p secrets
+openssl rand -hex 32 > secrets/github_webhook_secret
+chmod 600 secrets/github_webhook_secret
+./gcvctl proxy
+```
+
+In the GitHub repository that runs the workflow, add a webhook under Settings → Webhooks: payload URL `https://<DOMAIN>/hooks/gcv-databases`, content type `application/json`, the same secret, and only the **Workflow runs** event. The listener ignores requests without that secret's signature, other events and workflows, and runs that didn't succeed; nothing from a request reaches the command. Overlapping triggers run one after another. `docker logs gcv-proxy-webhook-1` shows each request and `gcvctl`'s output.
+
+To stop the listener, delete the secret and run `./gcvctl proxy` again.
+
+The listener has the host's Docker socket, and so control of the host's Docker. It mounts the checkout at its own path, because Docker resolves the bind mounts of the instances it starts on the host.
 
 ## Environment Variables
 The services defined in the Compose files can be configured via the following environment variables.

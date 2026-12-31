@@ -2,7 +2,8 @@
 # MICROSERVICES_PATH to that instance's own reverse-proxy, found by the labels
 # compose.shared.yml gives it, so starting an instance is enough to route it.
 #
-# Start it once, before any instance: ./gcvctl proxy
+# Start it once, before any instance: ./gcvctl proxy. With secrets/github_webhook_secret
+# in place, that also starts the webhook listener in webhook.yml.
 
 name: gcv-proxy
 

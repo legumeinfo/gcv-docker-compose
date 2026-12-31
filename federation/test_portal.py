@@ -440,5 +440,90 @@ class ReleaseDigestTest(unittest.TestCase):
             self.assertEqual(self.digest(self.env(url=self.URL), "up"), "")
 
 
+
+class WebhookListenerTest(unittest.TestCase):
+    """The webhook listener's wiring, with a docker that records its call instead."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        shutil.copy2(ROOT / "gcvctl", self.root / "gcvctl")
+        shutil.copy2(ROOT / ".env.example", self.root / ".env")
+        for name in ("proxy", "webhook"):
+            shutil.copytree(ROOT / name, self.root / name)
+        bin_dir = self.root / "bin"
+        bin_dir.mkdir()
+        docker = bin_dir / "docker"
+        docker.write_text('#!/bin/sh\nprintf "%s\\n" "GCV_HOME=$GCV_HOME" "$@" > "$CALL"\n')
+        docker.chmod(0o755)
+        self.env = dict(
+            os.environ,
+            PATH=f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+            CALL=str(self.root / "call"),
+        )
+
+    def add_secret(self):
+        (self.root / "secrets").mkdir()
+        (self.root / "secrets/github_webhook_secret").write_text("not-a-secret\n")
+
+    def start_proxy(self):
+        subprocess.run(
+            ["./gcvctl", "proxy"], cwd=self.root, env=self.env, check=True, text=True
+        )
+        return (self.root / "call").read_text().splitlines()
+
+    def test_the_proxy_starts_the_listener_only_where_its_secret_is(self):
+        call = self.start_proxy()
+        self.assertNotIn("proxy/webhook.yml", call)
+        # So a listener started before the secret was removed stops.
+        self.assertIn("--remove-orphans", call)
+        self.add_secret()
+        call = self.start_proxy()
+        self.assertIn("proxy/webhook.yml", call)
+        self.assertEqual(call[0], f"GCV_HOME={self.root}")
+
+    def test_the_listener_sees_the_checkout_and_socket_at_their_host_paths(self):
+        self.add_secret()
+        env = dict(os.environ, GCV_HOME=str(self.root), DOCKER_SOCKET="/run/docker.sock")
+        output = subprocess.run(
+            [
+                "docker",
+                "compose",
+                "-p",
+                "gcv-proxy",
+                "--env-file",
+                ".env",
+                "-f",
+                "proxy/compose.yml",
+                "-f",
+                "proxy/webhook.yml",
+                "config",
+                "--format",
+                "json",
+            ],
+            cwd=self.root,
+            env=env,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+        config = json.loads(output)
+        self.assertEqual(sorted(config["services"]), ["proxy", "webhook"])
+        webhook = config["services"]["webhook"]
+        mounts = {(v["source"], v["target"]) for v in webhook["volumes"]}
+        self.assertIn((str(self.root), str(self.root)), mounts)
+        self.assertIn(("/run/docker.sock", "/var/run/docker.sock"), mounts)
+        self.assertEqual(webhook["environment"]["DOCKER_SOCKET"], "/run/docker.sock")
+        self.assertEqual(
+            config["secrets"]["github_webhook_secret"]["file"],
+            str(self.root / "secrets/github_webhook_secret"),
+        )
+        self.assertEqual(
+            webhook["labels"]["traefik.http.routers.gcv-webhook.rule"],
+            "Host(`localhost`) && Path(`/hooks/gcv-databases`)",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

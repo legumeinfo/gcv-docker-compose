@@ -4,7 +4,7 @@
 #
 #   ./gcvctl up                      start the shared proxy, configured instances and portal
 #   ./gcvctl portal [config [FILE]|down|verify ORIGIN]    start/refresh, render config only, or stop the portal
-#   ./gcvctl proxy                   start the shared proxy
+#   ./gcvctl proxy                   start the shared proxy, and the webhook listener if configured
 #   ./gcvctl up <name>... | all      start instances, fetching each one's RDB_URL if set
 #   ./gcvctl down <name>... | all    stop instances
 #   ./gcvctl load <name>...          load instances' databases with redis_loader
@@ -54,7 +54,12 @@ portal_compose() {
 }
 
 start_proxy() {
-  docker compose -p gcv-proxy --env-file .env -f proxy/compose.yml up -d
+  # The webhook listener runs only where its secret is in place; without the secret,
+  # --remove-orphans stops one started before.
+  set -- -f proxy/compose.yml
+  if [ -s secrets/github_webhook_secret ]; then set -- "$@" -f proxy/webhook.yml; fi
+  GCV_HOME=$(pwd -P) docker compose -p gcv-proxy --env-file .env "$@" \
+    up --build --remove-orphans -d
 }
 
 [ $# -gt 0 ] || usage

@@ -1,0 +1,29 @@
+# Runs ./gcvctl up all when GitHub reports that datastore-metadata's build-gcv workflow
+# succeeded. Nothing from the request reaches the command. Parsed as a template: the
+# secret is the one entrypoint.sh writes.
+- id: gcv-databases
+  execute-command: /etc/gcv-webhook/refresh.sh
+  http-methods: [POST]
+  response-message: refreshing the instances
+  trigger-rule:
+    and:
+      - match:
+          type: payload-hmac-sha256
+          secret: '{{ cat "/run/gcv-webhook-secret" | js }}'
+          parameter: {source: header, name: X-Hub-Signature-256}
+      - match:
+          type: value
+          value: workflow_run
+          parameter: {source: header, name: X-GitHub-Event}
+      - match:
+          type: value
+          value: completed
+          parameter: {source: payload, name: action}
+      - match:
+          type: value
+          value: .github/workflows/build-gcv.yml
+          parameter: {source: payload, name: workflow_run.path}
+      - match:
+          type: value
+          value: success
+          parameter: {source: payload, name: workflow_run.conclusion}

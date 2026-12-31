@@ -1,0 +1,38 @@
+# The webhook listener: runs ./gcvctl up all when GitHub reports that the build-gcv
+# workflow succeeded, so instances served from its releases follow them. ./gcvctl proxy
+# adds this file to the proxy's project only where secrets/github_webhook_secret exists;
+# see the README. Paths are relative to proxy/, the project's directory.
+
+services:
+  webhook:
+    build: ../webhook
+    environment:
+      GCV_HOME: ${GCV_HOME:?start the proxy with ./gcvctl proxy}
+      # The host's socket, for the instances' bind mounts.
+      DOCKER_SOCKET: ${DOCKER_SOCKET:-${XDG_RUNTIME_DIR:?set XDG_RUNTIME_DIR, or DOCKER_SOCKET to the Docker socket}/docker.sock}
+    volumes:
+      - ${DOCKER_SOCKET:-${XDG_RUNTIME_DIR:?set XDG_RUNTIME_DIR, or DOCKER_SOCKET to the Docker socket}/docker.sock}:/var/run/docker.sock
+      # At its own path: Docker resolves the instances' bind mounts on the host.
+      - ${GCV_HOME}:${GCV_HOME}
+    secrets:
+      - github_webhook_secret
+    labels:
+      - traefik.enable=true
+      - gcv.proxy=shared
+      - traefik.docker.network=${GCV_NETWORK:-gcv}
+      - traefik.http.routers.gcv-webhook.rule=Host(`${DOMAIN:-localhost}`) && Path(`/hooks/gcv-databases`)
+      # Above the portal's catch-all.
+      - traefik.http.routers.gcv-webhook.priority=2
+      - traefik.http.routers.gcv-webhook.entrypoints=web
+      - traefik.http.services.gcv-webhook.loadbalancer.server.port=9000
+    networks:
+      - gcv
+    restart: always
+
+secrets:
+  github_webhook_secret:
+    file: ../secrets/github_webhook_secret
+
+networks:
+  gcv:
+    name: ${GCV_NETWORK:-gcv}
