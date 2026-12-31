@@ -22,6 +22,7 @@ Compose. From a checkout with its submodules initialized:
 ```sh
 git submodule update --init gcv microservices
 cp instances.legumeinfo.yaml instances.yaml
+cp .env.example .env
 ```
 
 `instances.legumeinfo.yaml` is the Legume Information System's production inventory.
