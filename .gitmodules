@@ -1,8 +1,8 @@
 [submodule "gcv"]
 	path = gcv
 	url = https://github.com/legumeinfo/gcv
-	branch = figures
+	branch = federated-portal
 [submodule "microservices"]
 	path = microservices
 	url = https://github.com/legumeinfo/microservices
-	branch = main
+	branch = federation-search-errors
