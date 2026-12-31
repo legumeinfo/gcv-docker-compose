@@ -1,9 +1,12 @@
 """Read the managed backend inventory and run Compose with its derived settings."""
 
+import csv
 import json
 import os
 import re
+import subprocess
 import sys
+import time
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -26,6 +29,10 @@ RELEASE_ASSET = re.compile(
 )
 # Compose commands that create containers, and so pass RDB_SHA256 to the fetch.
 CREATING = {"up", "create", "run"}
+# The key every GCV database holds, which the microservices check at startup.
+SCHEMA_KEY = "GCV_COMPATIBLE_SCHEMA_VERSIONS"
+# Seconds for HAProxy to see a Redis come up; it checks each one every second.
+PROXY_TIMEOUT = 30
 
 
 def inventory_path():
@@ -170,6 +177,165 @@ def snapshot_digest(name, env, args):
     return {**env, "RDB_SHA256": digest}
 
 
+def compose_args(name, args):
+    return [
+        "docker",
+        "compose",
+        "--project-name",
+        name,
+        "--env-file",
+        ".env",
+        "-f",
+        "compose.yml",
+        "-f",
+        "compose.prod.yml",
+        "-f",
+        "compose.shared.yml",
+        *args,
+    ]
+
+
+class SwitchError(Exception):
+    pass
+
+
+class Instance:
+    """One instance's Compose project, for switching its database without downtime.
+
+    A switch loads the new database in redis-next while redis serves the old one, sends
+    connections to redis-next through redis-proxy while redis reloads, then sends them
+    back and removes redis-next.
+    """
+
+    def __init__(self, name, settings):
+        self.name = name
+        self.env = {**os.environ, **snapshot_digest(name, settings, ["up"])}
+        self.data = ROOT / self.env["REDIS_DATA_DIR"]
+
+    def compose(self, *args, capture=False, input=None):
+        result = subprocess.run(
+            compose_args(self.name, args),
+            cwd=ROOT,
+            env=self.env,
+            text=True,
+            input=input,
+            stdout=subprocess.PIPE if capture else None,
+        )
+        if result.returncode:
+            raise SwitchError(f"docker compose {' '.join(args)} failed")
+        return result.stdout
+
+    def say(self, message):
+        print(f"gcvctl: {self.name}: {message}", flush=True)
+
+    def running(self):
+        return set(
+            self.compose(
+                "--profile",
+                "swap",
+                "ps",
+                "--status",
+                "running",
+                "--services",
+                capture=True,
+            ).split()
+        )
+
+    def current(self):
+        """Whether dump.rdb is the database RDB_URL and RDB_SHA256 ask for."""
+        try:
+            url = (self.data / "dump.rdb.url").read_text().strip()
+        except OSError:
+            return False
+        if not (self.data / "dump.rdb").is_file() or url != self.env["RDB_URL"]:
+            return False
+        return not self.env["RDB_SHA256"] or (
+            recorded_digest(self.env) == self.env["RDB_SHA256"]
+        )
+
+    def fetch(self, stage):
+        self.compose(
+            "run", "--rm", "--no-deps", "-e", f"RDB_STAGE={stage}", "redis_data"
+        )
+
+    def require_database(self, service):
+        found = self.compose(
+            "exec", "-T", service, "redis-cli", "exists", SCHEMA_KEY, capture=True
+        )
+        if found.strip() != "1":
+            raise SwitchError(f"{service} loaded a database without {SCHEMA_KEY}")
+
+    def proxy(self, command):
+        """command's answer from redis-proxy's HAProxy runtime API."""
+        return self.compose(
+            "exec",
+            "-T",
+            "redis-proxy",
+            "nc",
+            "127.0.0.1",
+            "9999",
+            capture=True,
+            input=command + "\n",
+        )
+
+    def proxy_status(self, server):
+        lines = self.proxy("show stat").splitlines()
+        if not lines:
+            return ""
+        header = lines[0].removeprefix("# ").split(",")
+        for row in csv.DictReader(lines[1:], fieldnames=header):
+            if row["pxname"] == "redis" and row["svname"] == server:
+                return row["status"]
+        return ""
+
+    def wait_for_proxy(self, server):
+        deadline = time.monotonic() + PROXY_TIMEOUT
+        while (status := self.proxy_status(server)) != "UP":
+            if time.monotonic() > deadline:
+                raise SwitchError(f"redis-proxy still reports {server} {status}")
+            time.sleep(1)
+
+    def up(self):
+        if self.env["RDB_URL"] and not self.current():
+            if {"redis", "redis-proxy"} <= self.running():
+                self.switch()
+        self.compose("up", "-d")
+        # This switch's redis-next, or one an unfinished switch left serving.
+        if "redis-next" in self.running():
+            self.finish()
+
+    def switch(self):
+        self.say("loading the new database beside the one in service")
+        try:
+            self.fetch(1)
+            if not (self.data / "dump.rdb.next.url").exists():
+                return
+            self.compose(
+                "--profile", "swap", "up", "-d", "--no-deps", "--wait", "redis-next"
+            )
+            self.require_database("redis-next")
+            self.wait_for_proxy("redis-next")
+        except SwitchError:
+            self.say("keeping the database in service")
+            self.compose("--profile", "swap", "rm", "--stop", "--force", "redis-next")
+            self.fetch("discard")
+            raise
+        self.say("serving the new database from redis-next while redis reloads")
+        self.proxy("set server redis/redis state maint")
+        self.compose("up", "-d", "--no-deps", "--force-recreate", "redis_data", "redis")
+
+    def finish(self):
+        """Returns connections to redis once it serves a database, then removes
+        redis-next; until then redis-next keeps serving."""
+        self.compose("up", "-d", "--no-deps", "--wait", "redis")
+        self.require_database("redis")
+        self.proxy("set server redis/redis state ready")
+        self.wait_for_proxy("redis")
+        self.compose("--profile", "swap", "rm", "--stop", "--force", "redis-next")
+        self.fetch("discard")
+        self.say("redis is serving, and redis-next is removed")
+
+
 def load():
     try:
         import yaml
@@ -214,27 +380,14 @@ def main():
             raise ValueError(f"unknown instance {name!r} in {inventory_path()}")
         env = {**os.environ, **snapshot_digest(name, instances[name], args)}
         os.chdir(ROOT)
-        os.execvpe(
-            "docker",
-            [
-                "docker",
-                "compose",
-                "--project-name",
-                name,
-                "--env-file",
-                ".env",
-                "-f",
-                "compose.yml",
-                "-f",
-                "compose.prod.yml",
-                "-f",
-                "compose.shared.yml",
-                *args,
-            ],
-            env,
-        )
+        os.execvpe("docker", compose_args(name, args), env)
+    elif command == "up" and len(args) == 1:
+        (name,) = args
+        if name not in instances:
+            raise ValueError(f"unknown instance {name!r} in {inventory_path()}")
+        Instance(name, instances[name]).up()
     else:
-        raise ValueError("usage: inventory.py ls | compose NAME ARGS...")
+        raise ValueError("usage: inventory.py ls | up NAME | compose NAME ARGS...")
 
 
 if __name__ == "__main__":
@@ -242,3 +395,5 @@ if __name__ == "__main__":
         main()
     except (OSError, ValueError) as exc:
         sys.exit(f"gcvctl: {exc}")
+    except SwitchError as exc:
+        sys.exit(f"gcvctl: {sys.argv[2]}: {exc}")

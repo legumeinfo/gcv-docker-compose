@@ -8,6 +8,7 @@
 /data/*/dump.rdb.url
 /data/*/dump.rdb.sha256
 /data/*/dump.rdb.part
+/data/*/dump.rdb.next*
 /secrets/
 
 federation/generated/

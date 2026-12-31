@@ -6,19 +6,20 @@
 #   ./gcvctl portal [config [FILE]|down|verify ORIGIN]    start/refresh, render config only, or stop the portal
 #   ./gcvctl proxy                   start the shared proxy, and the webhook listener if configured
 #   ./gcvctl up <name>... | all      start instances, fetching each one's RDB_URL if set
+#                                    and switching a running one to it without downtime
 #   ./gcvctl down <name>... | all    stop instances
 #   ./gcvctl load <name>...          load instances' databases with redis_loader
 #   ./gcvctl ls                      list the instances
 #   ./gcvctl compose <name> <args>   run any docker compose command for one instance
 #
-# all selects every configured instance. Redis reads data/<name>/dump.rdb.
-# Set GCV_INSTANCES_FILE to select another inventory.
+# all selects every configured instance; a failed one doesn't stop the others. Redis
+# reads data/<name>/dump.rdb. Set GCV_INSTANCES_FILE to select another inventory.
 
 set -eu
 cd "$(dirname "$0")"
 
 usage() {
-  sed -n '2,15s/^# \{0,1\}//p' "$0" >&2
+  sed -n '2,16s/^# \{0,1\}//p' "$0" >&2
   exit 2
 }
 
@@ -39,14 +40,19 @@ each() {
     configured=$(names) || exit 1
     set -- $configured
   fi
+  failed=
   for name; do
     echo "== $name"
     case $action in
-      up) instance_compose "$name" up -d ;;
-      down) instance_compose "$name" down ;;
+      up) python3 federation/inventory.py up "$name" ;;
+      down) instance_compose "$name" --profile swap down ;;
       load) instance_compose "$name" run --rm redis_loader ;;
-    esac
+    esac || failed="$failed $name"
   done
+  if [ -n "$failed" ]; then
+    echo "gcvctl: $action failed for:$failed" >&2
+    return 1
+  fi
 }
 
 portal_compose() {

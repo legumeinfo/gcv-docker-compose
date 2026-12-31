@@ -218,15 +218,30 @@ Rootless Docker binds the shared proxy's default port, 80, only if unprivileged 
 An inventory entry's optional `redis` mapping controls how the database is provisioned:
 
 - **Local snapshot.** Set `requireExisting: true` and place a nonempty `dump.rdb` directly in `data/<id>/`. A missing snapshot stops startup. In this mode the loader mounts a guard that refuses to populate an empty database from scripts.
-- **Downloaded snapshot.** Set `url`, and `sha256` to pin the database. The downloader records the upstream URL in `dump.rdb.url` and the database's digest in `dump.rdb.sha256`, and uses `dump.rdb.part` during transfer. Keep these filenames reserved. The upstream filename can differ from the instance ID. Updating `url` or `sha256` and running `./gcvctl up <id>` refreshes the database. Downloads never replace a manually supplied snapshot.
+- **Downloaded snapshot.** Set `url`, and `sha256` to pin the database. The downloader records the upstream URL in `dump.rdb.url` and the database's digest in `dump.rdb.sha256`, and uses `dump.rdb.part` during transfer and `dump.rdb.next` (with its own `.url` and `.sha256`) during a switch. Keep these filenames reserved. The upstream filename can differ from the instance ID. Updating `url` or `sha256` and running `./gcvctl up <id>` refreshes the database, [without downtime](#switching-databases-without-downtime) if the instance is running. Downloads never replace a manually supplied snapshot.
 - **Downloaded release asset.** For a GitHub release asset URL without `sha256`, such as `https://github.com/<owner>/<repo>/releases/download/<tag>/<file>.rdb`, `./gcvctl up <id>` reads the digest GitHub records for the asset and fetches the database again whenever it differs from `dump.rdb.sha256`. A release whose tag is replaced by each build is followed this way. If GitHub can't be reached, the database fetched before is kept. Set `GITHUB_TOKEN` in the environment to raise the API's limit of 60 unauthenticated requests an hour.
 - **Loaded database.** Omit `url` and `requireExisting`. Put load scripts in `data/<id>/docker-entrypoint-initdb.d/` and run `./gcvctl load <id>`, as described in [Loading Data](#loading-data).
 
 Set `redis.startPeriod` to override the shared Redis healthcheck startup period for a larger dataset.
 
+### Switching databases without downtime
+
+Each instance's microservices reach Redis through `redis-proxy`, an HAProxy in front of the `redis` service (`redis/haproxy.cfg`) that sends connections only to a Redis that has loaded its database. When `./gcvctl up <id>` finds that a running instance's downloaded database has changed, it switches it while the old one keeps serving:
+
+1. It downloads the new database to `data/<id>/dump.rdb.next`.
+2. It starts `redis-next` on that file and waits until it has loaded a GCV database, one holding `GCV_COMPATIBLE_SCHEMA_VERSIONS`.
+3. It takes `redis` out of service in `redis-proxy`, so new connections go to `redis-next`, then moves the new database to `dump.rdb` and restarts `redis` on it.
+4. Once `redis` has loaded it, `redis-proxy` sends new connections back to `redis`, and `gcvctl` removes `redis-next`.
+
+Afterwards there is again one Redis and one `dump.rdb`. Between steps 2 and 4 the instance holds both databases in memory, so the host needs room for a second copy of the largest one it switches: a 700 MB file takes about 2.8 GB of memory once loaded. Connections open at either change of Redis are closed, and the microservices reconnect on their next request, so only a request in flight at that moment can fail.
+
+If the new database can't be downloaded or loaded, `gcvctl` removes `redis-next` and the download, and `redis` keeps serving the old one. If `redis` doesn't come back on the new one, `redis-next` keeps serving until a later `./gcvctl up <id>` finishes the switch. `./gcvctl up all` carries on with the other instances after a failed one, and exits with an error naming it.
+
+An instance that isn't running, or that doesn't run `redis-proxy` yet, starts or restarts the ordinary way, as does any instance under `./gcvctl compose <id> up`. `redis-next` is in the `swap` profile, so Compose never starts it on its own; `./gcvctl down <id>` removes it with the rest.
+
 ### Following rebuilt releases
 
-The shared proxy can run a webhook listener ([adnanh/webhook](https://github.com/adnanh/webhook), defined in `proxy/webhook.yml`) that runs `./gcvctl up all` when GitHub reports that datastore-metadata's `build-gcv` workflow succeeded. `gcvctl` then fetches each release-backed database whose digest changed, and restarts only those instances. `up all` also starts any instance in the inventory that was stopped, so take a source out of `instances.yaml` rather than only stopping it. The listener runs only where its secret is in place:
+The shared proxy can run a webhook listener ([adnanh/webhook](https://github.com/adnanh/webhook), defined in `proxy/webhook.yml`) that runs `./gcvctl up all` when GitHub reports that datastore-metadata's `build-gcv` workflow succeeded. `gcvctl` then fetches each release-backed database whose digest changed and [switches](#switching-databases-without-downtime) only those instances to it. `up all` also starts any instance in the inventory that was stopped, so take a source out of `instances.yaml` rather than only stopping it. The listener runs only where its secret is in place:
 
 ```console
 mkdir -p secrets
@@ -277,7 +292,7 @@ The Traefik API is disabled in the production `compose.prod.yml` file for securi
 See the [Traefik documentation](https://doc.traefik.io/traefik/operations/api/) for details.
 
 ### `REDIS_START_PERIOD` (default: `90s`)
-This sets how long Docker Compose will wait for Redis to start before the service's [healthcheck](https://docs.docker.com/compose/compose-file/#healthcheck) is allowed to fail.
+This sets how long Docker Compose will wait for Redis to start before the service's [healthcheck](https://docs.docker.com/compose/compose-file/#healthcheck) is allowed to fail, for `redis`, `redis-next` and `redis-proxy` alike.
 This value will need to be increased when loading a relatively large Redis `.rdb` database file.
 See the [Docker Compose documentation](https://docs.docker.com/compose/compose-file/#specifying-durations) for valid values.
 

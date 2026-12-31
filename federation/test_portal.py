@@ -1,5 +1,7 @@
-"""Exercise the operator entry point with real Compose interpolation, without containers."""
+"""Exercise the operator entry point with real Compose interpolation, without containers
+except in RedisImagesTest, which runs the redis/ files in their images."""
 
+import hashlib
 from unittest.mock import patch
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
@@ -444,6 +446,155 @@ class ReleaseDigestTest(unittest.TestCase):
             self.assertEqual(self.digest(self.env(url=self.URL), "up"), "")
 
 
+class SwitchTest(unittest.TestCase):
+    """gcvctl up switches a running instance's database, with a docker that records."""
+
+    URL = "https://datasets.example/glycine.rdb"
+    OLD, NEW = "a" * 64, "b" * 64
+    PS = "--profile swap ps --status running --services"
+    STAGE = "run --rm --no-deps -e RDB_STAGE=1 redis_data"
+    LOAD = "--profile swap up -d --no-deps --wait redis-next"
+    CHECK_NEXT = f"exec -T redis-next redis-cli exists {portal.inventory.SCHEMA_KEY}"
+    CUTOVER = "up -d --no-deps --force-recreate redis_data redis"
+    WAIT = "up -d --no-deps --wait redis"
+    CHECK = f"exec -T redis redis-cli exists {portal.inventory.SCHEMA_KEY}"
+    REMOVE = "--profile swap rm --stop --force redis-next"
+    DISCARD = "run --rm --no-deps -e RDB_STAGE=discard redis_data"
+    FINISH = [
+        WAIT,
+        CHECK,
+        "proxy: set server redis/redis state ready",
+        "proxy: show stat",
+        REMOVE,
+        DISCARD,
+    ]
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.data = self.root / "data/glycine"
+        self.data.mkdir(parents=True)
+        (self.data / "dump.rdb").write_bytes(b"old")
+        (self.data / "dump.rdb.url").write_text(self.URL + "\n")
+        (self.data / "dump.rdb.sha256").write_text(self.OLD + "\n")
+        self.reset(running={"redis", "redis-proxy"})
+        for patcher in (
+            patch.object(portal.inventory, "ROOT", self.root),
+            patch.object(portal.inventory.subprocess, "run", side_effect=self.docker),
+            patch.object(portal.inventory.time, "sleep"),
+            patch("builtins.print"),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def reset(self, running):
+        self.calls = []
+        self.running = set(running)
+        self.failing = set()
+        self.schema = {"redis": "1", "redis-next": "1"}
+        self.stages = True
+
+    def docker(self, command, cwd, env, text, input, stdout):
+        args = command[command.index("compose.shared.yml") + 1 :]
+        call = " ".join(args)
+        self.calls.append(f"proxy: {input.strip()}" if input else call)
+        if call in self.failing:
+            return subprocess.CompletedProcess(command, 1, "")
+        output = ""
+        if call == self.PS:
+            output = "\n".join(sorted(self.running))
+        elif call == self.STAGE and self.stages:
+            (self.data / "dump.rdb.next.url").write_text(self.URL + "\n")
+        elif call == self.LOAD:
+            self.running.add("redis-next")
+        elif call == self.CUTOVER:
+            (self.data / "dump.rdb.next.url").unlink()
+            (self.data / "dump.rdb.sha256").write_text(self.NEW + "\n")
+        elif call == self.REMOVE:
+            self.running.discard("redis-next")
+        elif "redis-cli" in args:
+            output = self.schema[args[2]]
+        elif input == "show stat\n":
+            output = "# pxname,svname,status\nredis,redis,UP\nredis,redis-next,UP\n"
+        return subprocess.CompletedProcess(command, 0, output)
+
+    def up(self, **redis):
+        settings = {"redis": {"url": self.URL, "sha256": self.NEW, **redis}}
+        instance = portal.inventory.instance_settings("glycine", settings)
+        portal.inventory.Instance("glycine", instance).up()
+
+    def test_a_running_instance_switches_while_one_redis_serves(self):
+        self.up()
+        self.assertEqual(
+            self.calls,
+            [
+                self.PS,
+                self.STAGE,
+                self.LOAD,
+                self.CHECK_NEXT,
+                "proxy: show stat",
+                "proxy: set server redis/redis state maint",
+                self.CUTOVER,
+                "up -d",
+                self.PS,
+                *self.FINISH,
+            ],
+        )
+
+    def test_only_a_running_instance_whose_database_changed_switches(self):
+        serving = {"redis", "redis-proxy"}
+        for case, running, redis, calls in (
+            ("stopped", set(), {}, [self.PS, "up -d", self.PS]),
+            ("without its proxy", {"redis"}, {}, [self.PS, "up -d", self.PS]),
+            ("current", serving, {"sha256": self.OLD}, ["up -d", self.PS]),
+        ):
+            with self.subTest(case):
+                self.reset(running)
+                self.up(**redis)
+                self.assertEqual(self.calls, calls)
+        self.reset({"redis", "redis-proxy"})
+        instance = portal.inventory.instance_settings(
+            "glycine", {"redis": {"requireExisting": True}}
+        )
+        portal.inventory.Instance("glycine", instance).up()
+        self.assertEqual(self.calls, ["up -d", self.PS])
+
+    def test_a_database_that_proves_current_is_not_loaded_again(self):
+        # Without a recorded digest, fetch-rdb.sh hashes dump.rdb and stages nothing.
+        (self.data / "dump.rdb.sha256").unlink()
+        self.stages = False
+        self.up()
+        self.assertEqual(self.calls, [self.PS, self.STAGE, "up -d", self.PS])
+
+    def test_a_new_database_that_fails_leaves_the_old_one_serving(self):
+        for case, failing, schema, attempted in (
+            ("download", {self.STAGE}, "1", [self.STAGE]),
+            ("load", {self.LOAD}, "1", [self.STAGE, self.LOAD]),
+            ("schema", set(), "0", [self.STAGE, self.LOAD, self.CHECK_NEXT]),
+        ):
+            with self.subTest(case):
+                self.reset({"redis", "redis-proxy"})
+                self.failing = failing
+                self.schema["redis-next"] = schema
+                with self.assertRaises(portal.inventory.SwitchError):
+                    self.up()
+                self.assertEqual(
+                    self.calls, [self.PS, *attempted, self.REMOVE, self.DISCARD]
+                )
+
+    def test_redis_not_back_leaves_redis_next_serving_until_a_later_up(self):
+        self.failing = {self.WAIT}
+        with self.assertRaises(portal.inventory.SwitchError):
+            self.up()
+        self.assertEqual(self.calls[-3:], ["up -d", self.PS, self.WAIT])
+        self.assertIn("redis-next", self.running)
+        self.reset(self.running)
+        self.up()
+        self.assertEqual(self.calls, ["up -d", self.PS, *self.FINISH])
+        self.assertNotIn("redis-next", self.running)
+
+
 
 class WebhookListenerTest(unittest.TestCase):
     """The webhook listener's wiring, with a docker that records its call instead."""
@@ -527,6 +678,145 @@ class WebhookListenerTest(unittest.TestCase):
             webhook["labels"]["traefik.http.routers.gcv-webhook.rule"],
             "Host(`localhost`) && Path(`/hooks/gcv-databases`)",
         )
+
+
+class InstanceLoopTest(unittest.TestCase):
+    """gcvctl's loop over instances, with a docker that fails for one of them."""
+
+    def test_a_failed_instance_does_not_stop_the_others(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            copy_checkout(root)
+            (root / "instances.yaml").write_text(
+                "instances:\n  arachis: {}\n  glycine: {}\n"
+            )
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            docker = bin_dir / "docker"
+            docker.write_text(
+                '#!/bin/sh\necho "$*" >> "$CALLS"\n'
+                'case " $* " in *" arachis "*) exit 1 ;; esac\n'
+            )
+            docker.chmod(0o755)
+            env = dict(
+                os.environ,
+                PATH=f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+                CALLS=str(root / "calls"),
+            )
+            env.pop("GCV_INSTANCES_FILE", None)
+            result = subprocess.run(
+                ["./gcvctl", "up", "all"],
+                cwd=root,
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("gcvctl: up failed for: arachis\n", result.stderr)
+            calls = (root / "calls").read_text().splitlines()
+            glycine = [c for c in calls if " glycine " in c]
+            self.assertEqual(
+                [call.split(" -f compose.shared.yml ")[1] for call in glycine],
+                ["up -d", "--profile swap ps --status running --services"],
+            )
+
+
+def docker_available():
+    if not shutil.which("docker"):
+        return False
+    return subprocess.run(["docker", "info"], capture_output=True).returncode == 0
+
+
+@unittest.skipUnless(docker_available(), "requires Docker")
+class RedisImagesTest(unittest.TestCase):
+    """The redis/ script and proxy configuration, in the images compose.yml uses."""
+
+    FETCHED = ["dump.rdb", "dump.rdb.sha256", "dump.rdb.url"]
+
+    @classmethod
+    def setUpClass(cls):
+        import yaml
+
+        services = yaml.safe_load((ROOT / "compose.yml").read_text())["services"]
+        cls.curl = services["redis_data"]["image"]
+        cls.haproxy = services["redis-proxy"]["image"]
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.data = Path(tmp.name) / "data"
+        self.source = Path(tmp.name) / "source"
+        self.data.mkdir()
+        self.source.mkdir()
+        (self.source / "a.rdb").write_bytes(b"first")
+        (self.source / "b.rdb").write_bytes(b"second")
+        # The script runs as root, as redis_data does; root removes what it wrote.
+        self.addCleanup(self.curl_run, "sh", "-c", "rm -f /data/dump.rdb*")
+
+    def curl_run(self, *command, env=(), check=True):
+        args = ["docker", "run", "--rm", "--user", "0"]
+        args += ["-v", f"{ROOT / 'redis/fetch-rdb.sh'}:/fetch-rdb.sh:ro"]
+        args += ["-v", f"{self.data}:/data", "-v", f"{self.source}:/source:ro"]
+        for item in env:
+            args += ["-e", item]
+        args += ["--entrypoint", command[0], self.curl, *command[1:]]
+        return subprocess.run(args, capture_output=True, text=True, check=check)
+
+    def fetch(self, name, sha256="", stage="", check=True):
+        env = (f"RDB_URL=file:///source/{name}", f"RDB_SHA256={sha256}")
+        env += (f"RDB_STAGE={stage}",)
+        return self.curl_run("/bin/sh", "/fetch-rdb.sh", env=env, check=check)
+
+    def files(self):
+        return sorted(path.name for path in self.data.iterdir())
+
+    def read(self, name):
+        return (self.data / name).read_bytes()
+
+    def test_a_staged_database_moves_into_place_without_another_download(self):
+        self.fetch("a.rdb")
+        self.fetch("b.rdb", stage="1")
+        self.assertEqual(self.read("dump.rdb"), b"first")
+        self.assertEqual(self.read("dump.rdb.next"), b"second")
+        # So that neither run below can download it.
+        (self.source / "b.rdb").unlink()
+        self.assertIn("is staged", self.fetch("b.rdb", stage="1").stdout)
+        second = hashlib.sha256(b"second").hexdigest()
+        self.fetch("b.rdb", sha256=second)
+        self.assertEqual(self.read("dump.rdb"), b"second")
+        self.assertEqual(self.read("dump.rdb.sha256").decode().strip(), second)
+        self.assertEqual(self.files(), self.FETCHED)
+
+    def test_a_database_staged_for_anything_else_is_removed(self):
+        self.fetch("a.rdb")
+        self.fetch("b.rdb", stage="1")
+        # dump.rdb is current with a.rdb.
+        self.fetch("a.rdb")
+        self.assertEqual(self.files(), self.FETCHED)
+        self.fetch("b.rdb", stage="1")
+        (self.source / "b.rdb").write_bytes(b"third")
+        self.fetch("b.rdb", sha256=hashlib.sha256(b"third").hexdigest())
+        self.assertEqual(self.read("dump.rdb"), b"third")
+        self.assertEqual(self.files(), self.FETCHED)
+        self.fetch("a.rdb", stage="1")
+        self.curl_run("/bin/sh", "/fetch-rdb.sh", env=("RDB_STAGE=discard",))
+        self.assertEqual(self.files(), self.FETCHED)
+
+    def test_a_database_put_in_place_by_hand_is_not_staged_over(self):
+        (self.data / "dump.rdb").write_bytes(b"by hand")
+        self.assertEqual(self.fetch("a.rdb", stage="1", check=False).returncode, 1)
+        self.assertEqual(self.files(), ["dump.rdb"])
+
+    def test_the_proxy_configuration_is_valid(self):
+        config = "/usr/local/etc/haproxy/haproxy.cfg"
+        result = subprocess.run(
+            ["docker", "run", "--rm", "-v", f"{ROOT / 'redis/haproxy.cfg'}:{config}:ro"]
+            + [self.haproxy, "haproxy", "-c", "-f", config],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("WARNING", result.stdout + result.stderr)
 
 
 if __name__ == "__main__":

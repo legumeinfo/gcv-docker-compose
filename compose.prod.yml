@@ -19,6 +19,9 @@ services:
       - "traefik.zone=${COMPOSE_PROJECT_NAME}"
     restart: always
 
+  redis-proxy:
+    restart: always
+
   envoy:
     environment:
       loglevel: error

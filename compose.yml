@@ -69,12 +69,45 @@ services:
       REDIS_ARGS: "--save ''"
     profiles: [redis_loader, services, all]
 
-  chromosome:
+  # The microservices' Redis address: an HAProxy in front of redis and, while gcvctl
+  # switches the database, redis-next (redis/haproxy.cfg). Healthy once a Redis behind it
+  # answers, so the microservices start only on a loaded database.
+  redis-proxy:
+    image: haproxy:3.2-alpine
     depends_on:
       redis:
+        condition: service_started
+    healthcheck:
+      test: "printf 'PING\\r\\nQUIT\\r\\n' | nc 127.0.0.1 6379 | grep -q PONG"
+      start_period: ${REDIS_START_PERIOD:-90s}
+    expose:
+      - "6379"
+    volumes:
+      - ./redis/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+    profiles: [services, all]
+
+  # Runs only while gcvctl switches the database: loads the new one, dump.rdb.next, and
+  # serves through redis-proxy while redis reloads. Never restarted, since gcvctl moves
+  # its file into place.
+  redis-next:
+    image: redis/redis-stack-server:7.4.0-v3
+    healthcheck:
+      test: "redis-cli ping | grep -q PONG"
+      start_period: ${REDIS_START_PERIOD:-90s}
+    expose:
+      - "6379"
+    volumes:
+      - ${REDIS_DATA_DIR:-./data/redis}:/data:rw
+    environment:
+      REDIS_ARGS: "--save '' --dbfilename dump.rdb.next"
+    profiles: [swap]
+
+  chromosome:
+    depends_on:
+      redis-proxy:
         condition: service_healthy
     environment:
-      REDIS_HOST: redis
+      REDIS_HOST: redis-proxy
       HTTP_HOST: "0.0.0.0"
       HTTP_PORT: "80"
       GRPC_HOST: "0.0.0.0"
@@ -92,10 +125,10 @@ services:
 
   chromosome_search:
     depends_on:
-      redis:
+      redis-proxy:
         condition: service_healthy
     environment:
-      REDIS_HOST: redis
+      REDIS_HOST: redis-proxy
       GRPC_HOST: "0.0.0.0"
       GRPC_PORT: "81"
     command:
@@ -106,10 +139,10 @@ services:
 
   chromosome_region:
     depends_on:
-      redis:
+      redis-proxy:
         condition: service_healthy
     environment:
-      REDIS_HOST: redis
+      REDIS_HOST: redis-proxy
       HTTP_HOST: "0.0.0.0"
       HTTP_PORT: "80"
       GRPC_HOST: "0.0.0.0"
@@ -127,10 +160,10 @@ services:
 
   genes:
     depends_on:
-      redis:
+      redis-proxy:
         condition: service_healthy
     environment:
-      REDIS_HOST: redis
+      REDIS_HOST: redis-proxy
       HTTP_HOST: "0.0.0.0"
       HTTP_PORT: "80"
       GRPC_HOST: "0.0.0.0"
@@ -148,10 +181,10 @@ services:
 
   gene_search:
     depends_on:
-      redis:
+      redis-proxy:
         condition: service_healthy
     environment:
-      REDIS_HOST: redis
+      REDIS_HOST: redis-proxy
       GRPC_HOST: "0.0.0.0"
       GRPC_PORT: "81"
     command:
@@ -162,7 +195,7 @@ services:
 
   macro_synteny_blocks:
     depends_on:
-      redis:
+      redis-proxy:
         condition: service_healthy
       pairwise_macro_synteny_blocks:
         condition: service_started
@@ -171,7 +204,7 @@ services:
       genes:
         condition: service_started
     environment:
-      REDIS_HOST: redis
+      REDIS_HOST: redis-proxy
       HTTP_HOST: "0.0.0.0"
       HTTP_PORT: "80"
       GRPC_HOST: "0.0.0.0"
@@ -192,7 +225,7 @@ services:
 
   macro_synteny_paf:
     depends_on:
-      redis:
+      redis-proxy:
         condition: service_healthy
       genes:
         condition: service_started
@@ -201,7 +234,7 @@ services:
       macro_synteny_blocks:
         condition: service_started
     environment:
-      REDIS_HOST: redis
+      REDIS_HOST: redis-proxy
       HTTP_HOST: "0.0.0.0"
       HTTP_PORT: "80"
       GRPC_HOST: "0.0.0.0"
@@ -224,10 +257,10 @@ services:
 
   micro_synteny_search:
     depends_on:
-      redis:
+      redis-proxy:
         condition: service_healthy
     environment:
-      REDIS_HOST: redis
+      REDIS_HOST: redis-proxy
       HTTP_HOST: "0.0.0.0"
       HTTP_PORT: "80"
       GRPC_HOST: "0.0.0.0"
@@ -245,10 +278,10 @@ services:
 
   pairwise_macro_synteny_blocks:
     depends_on:
-      redis:
+      redis-proxy:
         condition: service_healthy
     environment:
-      REDIS_HOST: redis
+      REDIS_HOST: redis-proxy
       GRPC_HOST: "0.0.0.0"
       GRPC_PORT: "81"
     command:
