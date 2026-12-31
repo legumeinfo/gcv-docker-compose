@@ -52,7 +52,7 @@ instances:
   lis-fam3:
     name: LIS fam3
     redis:
-      requireExisting: true
+      url: https://github.com/matthewwiese/datastore-metadata/releases/download/gcv-lis-fam3/lis-fam3.rdb
       startPeriod: 120s
   medicago:
     name: Medicago
@@ -77,7 +77,7 @@ instances:
   vigna:
     name: Vigna
     redis:
-      requireExisting: true
+      url: https://github.com/matthewwiese/datastore-metadata/releases/download/gcv-vigna/vigna.rdb
       startPeriod: 120s
   vigna-pan4:
     name: Vigna pan4

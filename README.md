@@ -27,12 +27,12 @@ cp .env.example .env
 
 `instances.legumeinfo.yaml` is the Legume Information System's production inventory.
 Edit your copy to list the datasets you serve. For example, this entry reads
-`data/lis-fam3/dump.rdb` and serves its genes at `/api/lis-fam3/genes`.
+`data/legsffam3/dump.rdb` and serves its genes at `/api/legsffam3/genes`.
 
 ```yaml
 instances:
-  lis-fam3:
-    name: LIS fam3
+  legsffam3:
+    name: LegSF fam3
     redis:
       requireExisting: true
 ```

@@ -165,8 +165,10 @@ class PortalConfigTest(unittest.TestCase):
             "glycine",
             "glycine-fam3",
             "lis",
+            "lis-fam3",
             "medicago",
             "phaseolus",
+            "vigna",
         }
         for name, env in settings.items():
             with self.subTest(dataset=name):
